@@ -235,6 +235,13 @@ right after the firmware (`FLASH`); the last 512 KB of flash (pico-launcher)
 are never touched. Sectors that already hold the same data are not
 rewritten.
 
+SELECT (Esc / Backspace) in the browser runs a usable cached cartridge.
+PSRAM retains the cartridge across a watchdog reset, not a power cycle.
+On a PSRAM board, after power loss, select a ROM from SD again (even if the
+last cartridge was too large for PSRAM and was loaded into flash). This avoids
+starting an older flash cartridge instead of the last game. Flash-only boards
+can still run a valid cached flash cartridge after a power cycle.
+
 ## Demo mode
 
 **Start Demo** in the menu, or B in the browser, plays the cartridges of the

@@ -87,13 +87,13 @@ extern char __flash_binary_end;
 /* the cartridge being played: in flash, or in QSPI PSRAM when there is one */
 static const uint8_t* rom = FLASH_ROM;
 
-/* A ROM loaded into PSRAM survives a watchdog reset (SELECT in the browser
- * runs it again: PSRAM keeps its contents while powered).  After power-up the
- * uninitialized RAM is random, hence the magic; then the flash copy is used. */
-#define ROM_INFO_MAGIC 0x31524F47u
+/* Retain the last ROM's storage and length across a watchdog reset.  After
+ * power loss the PSRAM contents and this SRAM record are no longer valid. */
+#define ROM_INFO_MAGIC 0x32524F47u
 static uint32_t __uninitialized_ram(rom_magic);
-static uint32_t __uninitialized_ram(rom_in_psram);
-static uint32_t __uninitialized_ram(rom_psram_size);
+static uint32_t __uninitialized_ram(rom_storage);
+static uint32_t __uninitialized_ram(rom_loaded_size);
+enum { ROM_STORAGE_FLASH, ROM_STORAGE_PSRAM, ROM_STORAGE_INCOMPLETE };
 
 /* Ctrl+Home: a watchdog reset that starts with the firmware's clocks (for
  * saved clocks that leave no picture); survives the reset like the above. */
@@ -140,12 +140,40 @@ static bool rom_fits(const size_t size) {
                          (gb_psram_available() && size <= gb_psram_size()));
 }
 
-/* the cartridge "Run previous" (SELECT) starts */
+/* Check a cached cartridge before handing its address to the emulator.
+ * The size limits match the Demo header check and bound Peanut-GB's tables. */
+static bool cached_rom_header_ok(const uint8_t* image, const size_t size) {
+    if (size < 0x150) return false;
+    uint8_t check = 0;
+    for (unsigned i = 0x134; i <= 0x14c; ++i)
+        check = (uint8_t)(check - image[i] - 1);
+    return check == image[0x14d] && image[0x148] <= 8 &&
+           image[0x149] <= 5 && size >= (32768u << image[0x148]);
+}
+
+/* The cartridge "Run previous" (SELECT) starts, or nullptr if no usable
+ * cached ROM exists.  Never substitute an old flash ROM for lost PSRAM. */
 static const uint8_t* previous_rom() {
-    if (rom_magic == ROM_INFO_MAGIC && rom_in_psram &&
-        gb_psram_available() && rom_psram_size <= gb_psram_size())
-        return (const uint8_t *)GB_PSRAM_BASE;
-    return FLASH_ROM;
+    if (rom_magic == ROM_INFO_MAGIC) {
+        const uint8_t* image;
+        size_t capacity;
+        if (rom_storage == ROM_STORAGE_PSRAM) {
+            if (!gb_psram_available()) return nullptr;
+            image = (const uint8_t *)GB_PSRAM_BASE;
+            capacity = gb_psram_size();
+        } else if (rom_storage == ROM_STORAGE_FLASH) {
+            image = FLASH_ROM;
+            capacity = flash_rom_capacity();
+        } else {
+            return nullptr; // interrupted load or unknown storage
+        }
+        return rom_loaded_size <= capacity && cached_rom_header_ok(image, rom_loaded_size)
+            ? image : nullptr;
+    }
+    // After a cold start only a flash-only board can safely infer the last
+    // storage.  A PSRAM board may have a stale flash copy from another game.
+    if (gb_psram_available()) return nullptr;
+    return cached_rom_header_ok(FLASH_ROM, flash_rom_capacity()) ? FLASH_ROM : nullptr;
 }
 
 /* All watchdog resets (Ctrl+Alt+Del) take the same route: release QMI CS1 so
@@ -1133,12 +1161,14 @@ bool filebrowser_loadfile(const char pathname[256]) {
 
     // A read/write failure after this point leaves the old image unusable.
     rom_image_damaged = true;
+    rom_storage = ROM_STORAGE_INCOMPLETE;
+    rom_loaded_size = 0;
+    rom_magic = ROM_INFO_MAGIC;
     size_t total_read = 0;
     UINT bytes_read = 0;
     bool verify_failed = false;
 
     if (use_psram) {
-        rom_magic = 0; // the PSRAM copy is being overwritten
         uint8_t* dst = (uint8_t *)GB_PSRAM_BASE;
         while (total_read < load_size) {
             const UINT chunk = load_size - total_read > 4096 ? 4096 : (UINT)(load_size - total_read);
@@ -1200,16 +1230,9 @@ bool filebrowser_loadfile(const char pathname[256]) {
         snprintf(rom_file, sizeof rom_file, "%s", name);
         snprintf(cheat_rom_path, sizeof cheat_rom_path, "%s", pathname);
     }
-    if (use_psram) {
-        rom_psram_size = load_size;
-        rom_in_psram = 1;
-        rom_magic = ROM_INFO_MAGIC;
-        rom = (const uint8_t *)GB_PSRAM_BASE;
-    }
-    else {
-        rom_in_psram = 0; // a PSRAM copy, if any, is no longer the latest ROM
-        rom = FLASH_ROM;
-    }
+    rom_loaded_size = load_size;
+    rom_storage = use_psram ? ROM_STORAGE_PSRAM : ROM_STORAGE_FLASH;
+    rom = use_psram ? (const uint8_t *)GB_PSRAM_BASE : FLASH_ROM;
     rom_image_damaged = false;
     return true;
 }
@@ -1496,14 +1519,20 @@ void filebrowser(const char* executables) {
                 return;
             }
             if (keys & BTN_SELECT) {
-                if (rom_image_damaged) {
-                    draw_text("Previous ROM incomplete; load another", 1, 1, 12, 0);
+                const uint8_t* previous = rom_image_damaged ? nullptr : previous_rom();
+                if (!previous) {
+                    draw_text(rom_image_damaged || (rom_magic == ROM_INFO_MAGIC &&
+                              rom_storage == ROM_STORAGE_INCOMPLETE)
+                                  ? "Previous ROM incomplete; load another"
+                                  : "No usable previous ROM; select one",
+                              1, 1, 12, 0);
                     sleep_ms(1200);
-                    break; // redraw the browser, not a broken cartridge
+                    if (total_files) strcpy(focus, fileItems[offset + current_item].filename);
+                    break; // redraw the browser without starting GB
                 }
                 fb_menu_requested = false;
                 fb_remember(basepath, total_files ? fileItems[offset + current_item].filename : "");
-                rom = previous_rom();
+                rom = previous;
                 fb_rom_ready = true;
                 replay_browser_active = false;
                 return;

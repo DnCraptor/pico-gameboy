@@ -35,16 +35,21 @@ static uint32_t __not_in_flash_func(divisor_for)(const uint32_t clock_hz) {
     return d;
 }
 
-/* QMI window 0.  RXDELAY (in half clk_sys cycles) stays about 4 ns at any
- * clk_sys: the delay of the timings these firmwares have always used
- * (252 MHz: 2, 378 MHz: 3, 504 MHz: 4), never later than half an SCK period
- * (the divisor) and at most 7 (the field width). */
+/* QMI window 0.  RXDELAY (in half clk_sys cycles) samples at the falling SCK
+ * edge, half an SCK period after the rising one: RXDELAY = the divisor, at
+ * most 7 (the field width).  The SDK boot2 (CLKDIV 2, RXDELAY 2) and the
+ * bootrom (3, 2) sample there too.  The fixed ~4 ns used before left about
+ * 12 ns at a 66 MHz flash clock for the pads plus the chip's clock-to-output;
+ * W25Q128FV (25% output drive by default, tCLQV 6-7 ns) does not always make
+ * that.  The flash keeps its output at least tCLQX = 2 ns past the falling
+ * edge, plus the pad delays, so the later sample stays safe.
+ * Above 100 MHz half an SCK period is shorter than the 5 ns chip select
+ * setup (tSLCH) of these chips: one more clk_sys cycle of setup there. */
 static void __no_inline_not_in_flash_func(flash_timing_set)(const uint32_t clock_hz, const uint32_t d) {
-    uint32_t rx = (clock_hz + 62500000u) / 125000000u;
-    if (rx < 1u) rx = 1u;
-    if (rx > d) rx = d;
-    if (rx > 7u) rx = 7u;
+    const uint32_t rx = d < 7u ? d : 7u;
+    const uint32_t setup = clock_hz / d > 100000000u ? 1u : 0u;
     qmi_hw->m[0].timing = 0x60007000u |
+                          setup << QMI_M0_TIMING_SELECT_SETUP_LSB |
                           rx << QMI_M0_TIMING_RXDELAY_LSB |
                           d << QMI_M0_TIMING_CLKDIV_LSB;
     __asm volatile ("dsb; isb" ::: "memory");

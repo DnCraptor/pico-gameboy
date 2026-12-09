@@ -5,7 +5,9 @@
  * and the overclocking menu moved it further (432 MHz / 3 = 144 MHz) without
  * telling.  RP2350: the flash gets a limit in MHz instead (the murm386 way)
  * and the divisor follows clk_sys.  RP2040: the SSI divider is chosen as is
- * (4 by default, as boot2 always set it). */
+ * (4 by default, as boot2 always set it).
+ * RP2350 with a boot profile (main(), pico-386 flash_config): the flash keeps
+ * the rate and timing the bootrom found at boot, the limit can only lower it. */
 
 #include "clocks.h"
 
@@ -21,13 +23,24 @@
 #endif
 
 static uint32_t flash_setting = CLOCKS_FLASH_DEFAULT;
-static uint32_t flash_divisor;  /* in use; 0 until clocks_set() */
+static uint32_t flash_timing;   /* in use (RP2040: the SSI divider); 0 until clocks_set() */
 static uint32_t clk_hz;         /* clk_sys for clocks_flash_restore() (no flash calls there) */
 
 #if PICO_RP2350
+#include "flash_timing.h"
+
+/* The QMI window-0 timing the bootrom chose and clk_sys it was chosen for,
+ * taken in main() before flash_config_init() (pico-386).  0: none. */
+static uint32_t boot_timing, boot_hz;
+
+void clocks_flash_boot_profile(const uint32_t timing, const uint32_t hz) {
+    boot_timing = timing;
+    boot_hz = hz;
+}
+
 /* The divisor for a flash clock of at most flash_setting MHz; up to 1/16
  * above the limit is accepted, as in murm386 (504 / 3 = 168 for 166 MHz). */
-static uint32_t __not_in_flash_func(divisor_for)(const uint32_t clock_hz) {
+static uint32_t divisor_for(const uint32_t clock_hz) {
     const uint32_t max_hz = flash_setting * 1000000u;
     uint32_t d = (clock_hz + max_hz - (max_hz >> 4) - 1u) / max_hz;
     if (d < 2u) d = 2u;
@@ -35,23 +48,49 @@ static uint32_t __not_in_flash_func(divisor_for)(const uint32_t clock_hz) {
     return d;
 }
 
-/* QMI window 0.  RXDELAY (in half clk_sys cycles) samples at the falling SCK
- * edge, half an SCK period after the rising one: RXDELAY = the divisor, at
- * most 7 (the field width).  The SDK boot2 (CLKDIV 2, RXDELAY 2) and the
- * bootrom (3, 2) sample there too.  The fixed ~4 ns used before left about
- * 12 ns at a 66 MHz flash clock for the pads plus the chip's clock-to-output;
- * W25Q128FV (25% output drive by default, tCLQV 6-7 ns) does not always make
- * that.  The flash keeps its output at least tCLQX = 2 ns past the falling
- * edge, plus the pad delays, so the later sample stays safe.
- * Above 100 MHz half an SCK period is shorter than the 5 ns chip select
- * setup (tSLCH) of these chips: one more clk_sys cycle of setup there. */
-static void __no_inline_not_in_flash_func(flash_timing_set)(const uint32_t clock_hz, const uint32_t d) {
+/* QMI window-0 timing for clk_sys = clock_hz, computed before the switch
+ * (64-bit divisions call into the flash).  As pico-386: the boot flash rate
+ * and the boot RXDELAY, chip select setup, hold and deselect times are kept
+ * in nanoseconds; flash_setting only lowers the rate further.
+ * Without a boot profile: sample at the falling SCK edge (RXDELAY = the
+ * divisor, at most 7) and one more cycle of select setup above 100 MHz. */
+static uint32_t timing_for(const uint32_t clock_hz) {
+    uint32_t t;
+    if (boot_hz && flash_timing_for_clock(boot_timing, boot_hz, clock_hz,
+                                          flash_setting * 1000000u, &t))
+        return t;
+    const uint32_t d = divisor_for(clock_hz);
     const uint32_t rx = d < 7u ? d : 7u;
     const uint32_t setup = clock_hz / d > 100000000u ? 1u : 0u;
-    qmi_hw->m[0].timing = 0x60007000u |
-                          setup << QMI_M0_TIMING_SELECT_SETUP_LSB |
-                          rx << QMI_M0_TIMING_RXDELAY_LSB |
-                          d << QMI_M0_TIMING_CLKDIV_LSB;
+    return 0x60007000u |
+           setup << QMI_M0_TIMING_SELECT_SETUP_LSB |
+           rx << QMI_M0_TIMING_RXDELAY_LSB |
+           d << QMI_M0_TIMING_CLKDIV_LSB;
+}
+
+static uint32_t timing_divisor(const uint32_t t) {
+    const uint32_t d = (t & QMI_M0_TIMING_CLKDIV_BITS) >> QMI_M0_TIMING_CLKDIV_LSB;
+    return d ? d : 256u;
+}
+
+/* idle: startup, before core 1 and DMA run.  As pico-386: direct mode stalls
+ * new XIP transfers and BUSY waits out the one in flight, so the QMI is idle
+ * when the timing changes (the datasheet allows only CLKDIV to change on the
+ * fly); the uncached read then runs the new timing once.  Leaving direct mode
+ * with DIRECT_CSR = 0 also leaves its divisor at 256 (slow and safe).
+ * Later, with core 1 locked out and interrupts off, the timing is written
+ * directly, as before: direct mode would bus-fault a DMA read of the flash. */
+static void __no_inline_not_in_flash_func(flash_timing_write)(const uint32_t t, const bool idle) {
+    if (idle) {
+        qmi_hw->direct_csr = QMI_DIRECT_CSR_EN_BITS;
+        while (qmi_hw->direct_csr & QMI_DIRECT_CSR_BUSY_BITS) {}
+        qmi_hw->m[0].timing = t;
+        qmi_hw->direct_csr = 0;
+        __asm volatile ("dsb" ::: "memory");
+        (void)*(const volatile uint32_t *)XIP_NOCACHE_NOALLOC_BASE;
+    } else {
+        qmi_hw->m[0].timing = t;
+    }
     __asm volatile ("dsb; isb" ::: "memory");
 }
 
@@ -73,7 +112,7 @@ static uint32_t voltage_mv(const int v) {
 }
 #else
 /* XIP SSI BAUDR: even values only */
-static uint32_t __not_in_flash_func(divisor_for)(const uint32_t clock_hz) {
+static uint32_t timing_for(const uint32_t clock_hz) {
     (void)clock_hz;
     uint32_t d = flash_setting;
     d += d & 1u;
@@ -82,10 +121,14 @@ static uint32_t __not_in_flash_func(divisor_for)(const uint32_t clock_hz) {
     return d;
 }
 
+static uint32_t timing_divisor(const uint32_t t) {
+    return t;
+}
+
 /* BAUDR can be written only while the SSI is disabled; the XIP setup of
  * boot2 (frame format, continuous read) stays as it is. */
-static void __no_inline_not_in_flash_func(flash_timing_set)(const uint32_t clock_hz, const uint32_t d) {
-    (void)clock_hz;
+static void __no_inline_not_in_flash_func(flash_timing_write)(const uint32_t d, const bool idle) {
+    (void)idle;
     ssi_hw->ssienr = 0;
     ssi_hw->baudr = d;
     ssi_hw->ssienr = 1;
@@ -95,16 +138,18 @@ static void __no_inline_not_in_flash_func(flash_timing_set)(const uint32_t clock
 /* Runs from RAM: the flash timing changes under it.  While clk_sys moves the
  * flash keeps the divisor of the higher of the two clocks, which is right
  * (or slower) for both; set_sys_clock_pll() itself may run from the flash. */
-static void __no_inline_not_in_flash_func(clocks_switch)(const uint32_t old_hz, const uint32_t new_hz,
-                                                         const uint32_t vco, const uint pd1, const uint pd2) {
+static void __no_inline_not_in_flash_func(clocks_switch)(const uint32_t new_hz, const uint32_t vco,
+                                                         const uint pd1, const uint pd2,
+                                                         const uint32_t t_hi, const uint32_t t_new,
+                                                         const bool change) {
     const uint32_t ints = save_and_disable_interrupts();
-    const uint32_t hi = new_hz > old_hz ? new_hz : old_hz;
-    flash_timing_set(hi, divisor_for(hi));
-    if (new_hz != old_hz)
+    const bool idle = flash_timing == 0; /* the first call: startup */
+    flash_timing_write(t_hi, idle);
+    if (change)
         set_sys_clock_pll(vco, pd1, pd2);
     clk_hz = new_hz;
-    flash_divisor = divisor_for(new_hz);
-    flash_timing_set(new_hz, flash_divisor);
+    flash_timing = t_new;
+    flash_timing_write(t_new, idle);
     restore_interrupts(ints);
 }
 
@@ -133,7 +178,8 @@ bool clocks_set(const uint32_t cpu_mhz, const uint32_t flash, const int voltage)
 #endif
 
     flash_setting = flash;
-    clocks_switch(old_hz, new_hz, vco, pd1, pd2);
+    const uint32_t hi = new_hz > old_hz ? new_hz : old_hz;
+    clocks_switch(new_hz, vco, pd1, pd2, timing_for(hi), timing_for(new_hz), new_hz != old_hz);
 
 #if PICO_RP2350
     if (!v_up && v != voltage_in_use) {
@@ -145,17 +191,17 @@ bool clocks_set(const uint32_t cpu_mhz, const uint32_t flash, const int voltage)
 }
 
 uint32_t clocks_flash_hz(void) {
-    return flash_divisor ? clk_hz / flash_divisor : 0;
+    return flash_timing ? clk_hz / timing_divisor(flash_timing) : 0;
 }
 
 uint32_t clocks_voltage_mv(void) {
 #if PICO_RP2350
     return voltage_in_use < 0 ? 0 : voltage_mv(voltage_in_use);
 #else
-    return flash_divisor ? 1300u : 0; /* VSEL at its highest */
+    return flash_timing ? 1300u : 0; /* VSEL at its highest */
 #endif
 }
 
 void __no_inline_not_in_flash_func(clocks_flash_restore)(void) {
-    if (flash_divisor) flash_timing_set(clk_hz, flash_divisor);
+    if (flash_timing) flash_timing_write(flash_timing, false);
 }

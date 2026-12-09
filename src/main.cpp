@@ -72,6 +72,10 @@ static GameGenie game_genie;
 #include "ps2kbd_mrmltr.h"
 #include "psram.h"
 #include "clocks.h"
+#if PICO_RP2350
+#include "flash_config.h"
+#include <hardware/structs/sysinfo.h>
+#endif
 #include "sdcard.h"
 
 
@@ -1104,12 +1108,19 @@ bool isExecutable(const char pathname[255],const char *extensions) {
  * restores the QMI window-0 timing chosen for the boot clock.  clocks_set()
  * runs the flash with its own timing at 378+ MHz, so the boot value would
  * clock the flash far too fast afterwards and every XIP fetch would return
- * garbage.  Keep the clocks_set() setup; nothing runs from flash in between. */
-static void __no_inline_not_in_flash_func(flash_write_sector)(const uint32_t offset, const uint8_t* data) {
+ * garbage.  Keep the clocks_set() setup; nothing runs from flash in between.
+ * The erase, program and status commands themselves run in QMI direct mode at
+ * clk_sys / DIRECT_CSR.CLKDIV with no RX delay; the boot-time XIP setup leaves
+ * the bootrom's boot divisor there (504 MHz / 3), so set ~12.5 MHz (the
+ * bootrom's own default at 150 MHz) before each sector. */
+static void __no_inline_not_in_flash_func(flash_write_sector)(const uint32_t offset, const uint8_t* data,
+                                                              const uint32_t direct_div) {
     const uint32_t qmi_timing = qmi_hw->m[0].timing;
     const uint32_t qmi_rfmt = qmi_hw->m[0].rfmt;
     const uint32_t qmi_rcmd = qmi_hw->m[0].rcmd;
+    hw_write_masked(&qmi_hw->direct_csr, direct_div << QMI_DIRECT_CSR_CLKDIV_LSB, QMI_DIRECT_CSR_CLKDIV_BITS);
     flash_range_erase(offset, FLASH_SECTOR_SIZE);
+    hw_write_masked(&qmi_hw->direct_csr, direct_div << QMI_DIRECT_CSR_CLKDIV_LSB, QMI_DIRECT_CSR_CLKDIV_BITS);
     flash_range_program(offset, data, FLASH_SECTOR_SIZE);
     qmi_hw->m[0].timing = qmi_timing;
     qmi_hw->m[0].rfmt = qmi_rfmt;
@@ -1119,7 +1130,9 @@ static void __no_inline_not_in_flash_func(flash_write_sector)(const uint32_t off
 #else
 /* The same on RP2040: XIP comes back through boot2, with its SSI divider
  * (PICO_FLASH_SPI_CLKDIV), not the one clocks_set() chose for clk_sys. */
-static void __no_inline_not_in_flash_func(flash_write_sector)(const uint32_t offset, const uint8_t* data) {
+static void __no_inline_not_in_flash_func(flash_write_sector)(const uint32_t offset, const uint8_t* data,
+                                                              const uint32_t direct_div) {
+    (void)direct_div;
     flash_range_erase(offset, FLASH_SECTOR_SIZE);
     flash_range_program(offset, data, FLASH_SECTOR_SIZE);
     clocks_flash_restore();
@@ -1190,6 +1203,9 @@ bool filebrowser_loadfile(const char pathname[256]) {
 #endif
         static_assert(sizeof(SCREEN) % 4 == 0, "flash sector buffer must stay word aligned");
         uint32_t target = FLASH_TARGET_OFFSET;
+        /* QMI direct-mode divisor for the flash commands: ~12.5 MHz */
+        uint32_t direct_div = (clock_get_hz(clk_sys) + 12499999u) / 12500000u;
+        if (direct_div > 255u) direct_div = 0; /* 0 = 256 */
         while (total_read < load_size) {
             const UINT chunk = load_size - total_read > FLASH_SECTOR_SIZE
                                    ? FLASH_SECTOR_SIZE : (UINT)(load_size - total_read);
@@ -1202,7 +1218,7 @@ bool filebrowser_loadfile(const char pathname[256]) {
             if (memcmp(mapped, buffer, FLASH_SECTOR_SIZE) != 0) {
                 multicore_lockout_start_blocking();
                 const uint32_t ints = save_and_disable_interrupts();
-                flash_write_sector(target, buffer);
+                flash_write_sector(target, buffer, direct_div);
                 restore_interrupts(ints);
                 multicore_lockout_end_blocking();
                 if (memcmp(mapped, buffer, FLASH_SECTOR_SIZE) != 0) {
@@ -3817,10 +3833,53 @@ static void game_video_reset() {
     graphics_set_buffer((uint8_t *)frames[frame_front], LCD_WIDTH, LCD_HEIGHT);
 }
 
+#if PICO_RP2350
+/* flash_config_init() failed: XIP is 03h serial now.  The boot read mode had
+ * no continuous read, so its registers bring it back as it was. */
+static void __no_inline_not_in_flash_func(flash_boot_mode_restore)(const uint32_t timing, const uint32_t rfmt,
+                                                                   const uint32_t rcmd) {
+    const uint32_t ints = save_and_disable_interrupts();
+    qmi_hw->m[0].timing = timing;
+    qmi_hw->m[0].rfmt = rfmt;
+    qmi_hw->m[0].rcmd = rcmd;
+    __asm volatile ("dsb; isb" ::: "memory");
+    restore_interrupts(ints);
+}
+
+/* The flash setup of pico-386 (drivers/flash-config): the bootrom found a
+ * working read mode at boot (no embedded boot2); keep its timing as the
+ * reference, then set QE (31h, the other SR2 bits kept) and switch XIP to
+ * EBh quad without continuous read.  QE=0 chips (W25Q128FV*IG) otherwise run
+ * dual BBh with IO3 still a /HOLD input.  When QE cannot be set the boot read
+ * mode comes back as it was.  Runs before any clock change, core 1 or DMA. */
+static void flash_setup() {
+#ifdef PSRAM_CS1_GPIO_RP2350A
+#ifndef PSRAM_CS1_GPIO_RP2350B
+#define PSRAM_CS1_GPIO_RP2350B 47
+#endif
+    /* flash_config_init() sets the read mode of both QMI windows:
+     * keep a PSRAM out of it until gb_psram_init() */
+    const uint cs1 = (sysinfo_hw->package_sel & 1u) ? PSRAM_CS1_GPIO_RP2350A : PSRAM_CS1_GPIO_RP2350B;
+    gpio_put(cs1, true);
+    gpio_set_dir(cs1, GPIO_OUT);
+    gpio_set_function(cs1, GPIO_FUNC_SIO);
+#endif
+    const uint32_t timing = qmi_hw->m[0].timing;
+    const uint32_t rfmt = qmi_hw->m[0].rfmt;
+    const uint32_t rcmd = qmi_hw->m[0].rcmd;
+    clocks_flash_boot_profile(timing, clock_get_hz(clk_sys));
+    if (!flash_config_init())
+        flash_boot_mode_restore(timing, rfmt, rcmd);
+}
+#endif
+
 int main() {
     // Ctrl+Home rebooted the board: start with the firmware's clocks
     const bool clocks_reset = clocks_reset_magic == CLOCKS_RESET_MAGIC;
     clocks_reset_magic = 0;
+#if PICO_RP2350
+    flash_setup();
+#endif
     detect_flash_size();
     /* The firmware's clocks: every divider below is derived from clk_sys.
      * The clocks saved in config.ini follow once the SD card is up

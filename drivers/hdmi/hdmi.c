@@ -44,6 +44,13 @@ static uint8_t overlay_text_len[2];
 static volatile uint8_t overlay_text_index = 0;
 static volatile bool overlay_enabled = false;
 
+/* Scanout runs on core1 while core0 uses the XIP cache for SD/FatFS,
+ * the Common browser and other application code. Never fetch the font
+ * or the text palette from flash in the scanline IRQ. Copy once before
+ * starting the video DMA; the same font serves the in-game overlay. */
+static uint8_t hdmi_font_6x8[sizeof(font_6x8)];
+static uint8_t hdmi_text_palette[sizeof(textmode_palette)];
+
 //текстовый буфер
 uint8_t* text_buffer = NULL;
 
@@ -308,7 +315,7 @@ static void __not_in_flash_func(dma_handler_HDMI)() {
                 const int len = overlay_text_len[index];
                 const int x0 = (SCREEN_WIDTH - len * 6) / 2;
                 for (int c = 0; c < len; ++c) {
-                    uint8_t bits = font_6x8[(uint8_t)str[c] * 8 + (y - OVERLAY_TEXT_Y)];
+                    uint8_t bits = hdmi_font_6x8[(uint8_t)str[c] * 8 + (y - OVERLAY_TEXT_Y)];
                     for (int x = 0; x < 6; ++x, bits >>= 1)
                         if (bits & 1) output_buffer[x0 + c * 6 + x] = GRAPHICS_OSD_FG;
                 }
@@ -440,12 +447,12 @@ static void __not_in_flash_func(dma_handler_HDMI)() {
                     const uint16_t offset = (y / 8) * (TEXTMODE_COLS * 2) + x * 2;
                     const uint8_t c = text_buffer[offset];
                     const uint8_t colorIndex = text_buffer[offset + 1];
-                    uint8_t glyph_row = font_6x8[c * 8 + y % 8];
+                    uint8_t glyph_row = hdmi_font_6x8[c * 8 + y % 8];
+                    const uint8_t fg = hdmi_text_palette[colorIndex & 0xf];
+                    const uint8_t bg = hdmi_text_palette[colorIndex >> 4];
 
                     for (int bit = 6; bit--;) {
-                        *output_buffer++ = glyph_row & 1
-                                               ? textmode_palette[colorIndex & 0xf] //цвет шрифта
-                                               : textmode_palette[colorIndex >> 4]; //цвет фона
+                        *output_buffer++ = (glyph_row & 1) ? fg : bg;
 
                         glyph_row >>= 1;
                     }
@@ -804,6 +811,8 @@ void graphics_reclock(void) {
 }
 
 void graphics_init() {
+    memcpy(hdmi_font_6x8, font_6x8, sizeof(hdmi_font_6x8));
+    memcpy(hdmi_text_palette, textmode_palette, sizeof(hdmi_text_palette));
     //настройка PIO
 #if beginHDMI_PIN_data >= 32
     // RP2350B: GPIO32..39 are addressed through GPIO base 16 of PIO0.

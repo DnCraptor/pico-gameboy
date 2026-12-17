@@ -72,6 +72,7 @@ static GameGenie game_genie;
 #include "browser_api.h"
 #include "resident_services.h"
 #include "resident_keyboard.h"
+#include "launcher_client.h"
 #include "ui/ui_input.h"
 #include "ui/ui_widgets.h"
 #include "psram.h"
@@ -89,6 +90,8 @@ static GameGenie game_genie;
  */
 #define HOME_DIR (char*)"\\GB"
 extern char __flash_binary_end;
+extern "C" char __flash_binary_start;
+static ch_launcher_owner_t launcher_owner;
 #define FLASH_TARGET_OFFSET (((((uintptr_t)&__flash_binary_end - XIP_BASE) / FLASH_SECTOR_SIZE) + 4) * FLASH_SECTOR_SIZE)
 #define FLASH_ROM ((const uint8_t *)(XIP_BASE + FLASH_TARGET_OFFSET))
 /* the cartridge being played: in flash, or in QSPI PSRAM when there is one */
@@ -1390,13 +1393,34 @@ static bool gb_browser_backplane(void *, const char *path) {
     return false;
 }
 
-static bool gb_browser_firmware(void *, const char *) {
-    // Common must not erase/program a second firmware from this live CRT.
-    // The Resident installation/positive-owner check is a separate step.
-    ui_message_box("Firmware", "Resident boot service not enabled",
-                  "No flash changes made", 38, 13, 1);
-    sleep_ms(1500);
-    return false;
+static bool gb_browser_firmware(void *, const char *path) {
+    const uint32_t image_start = (uint32_t)(uintptr_t)&__flash_binary_start;
+    if (!ch_launcher_owner_valid(launcher_owner, image_start)) {
+        ui_message_box("Firmware", "No confirmed Resident boot owner",
+                       "No flash changes made", 38, 13, 1);
+        sleep_ms(1500);
+        return false;
+    }
+    // Entering the browser has already closed replay files. Keep the
+    // existing settings persistence policy; no new cartridge-save policy.
+    f_save_conf();
+    uint32_t hash;
+    if (!ch_launcher_prepare_flash(launcher_owner, image_start, path, &hash)) {
+        ui_message_box("Firmware", "Cannot prepare UF2 request",
+                       "No flash changes made", 38, 13, 1);
+        sleep_ms(1500);
+        return false;
+    }
+    if (!ch_services_sd_unmount()) {
+        f_unlink(CH_HANDOFF_REQUEST_FILE);
+        ui_message_box("Firmware", "Cannot unmount SD",
+                       "No flash changes made", 38, 13, 1);
+        sleep_ms(1500);
+        return false;
+    }
+    ch_handoff_set(CH_HANDOFF_FLASH, hash);
+    gb_safe_reset();
+    return false; // reset never returns
 }
 
 static bool gb_browser_disabled(void *, const ch_browser_selection_t *) {
@@ -1480,6 +1504,16 @@ void filebrowser(bool backplane_supported) {
     }
 }
 
+
+// ABI menu entry belongs to the app's initialized CRT. The resident
+// transfers via the app reset vector; main opens the same browser.
+extern "C" void ch_application_menu_entry(void) {
+#if BACKPLANE
+    filebrowser(true);
+#else
+    filebrowser(false);
+#endif
+}
 
 bool restart = false;
 
@@ -3631,6 +3665,7 @@ static void flash_setup() {
 #endif
 
 int main() {
+    launcher_owner = ch_launcher_take_owner((uint32_t)(uintptr_t)&__flash_binary_start);
     // Ctrl+Home rebooted the board: start with the firmware's clocks
     const bool clocks_reset = clocks_reset_magic == CLOCKS_RESET_MAGIC;
     clocks_reset_magic = 0;
@@ -3736,11 +3771,7 @@ int main() {
         if (sd_mounted && !browser_rom_preloaded && !demo_loaded) {
             fb_rom_ready = false; // a previous browser selection is not a new launch
             graphics_set_mode(TEXTMODE_DEFAULT);
-#if BACKPLANE
-            filebrowser(true); // .gbbp: a backplane to install
-#else
-            filebrowser(false);
-#endif
+            ch_application_menu_entry();
             if (demo_requested) { // B from the browser
                 demo_requested = false;
                 demo_loaded = demo_begin();

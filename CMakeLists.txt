@@ -130,6 +130,12 @@ add_subdirectory(launcher EXCLUDE_FROM_ALL)
 string(REGEX MATCH "^[^-]+" launcher_profile "${BUILD_NAME}")
 ch_launcher_add_common(gameboy_common PROFILE "${launcher_profile}" HID ON)
 target_link_libraries(${PROJECT_NAME} PRIVATE gameboy_common)
+if (m1p2launcher AND NOT PICO_PLATFORM STREQUAL "rp2040")
+    ch_launcher_add_application_abi(${PROJECT_NAME} LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/memmap.ld")
+else()
+    ch_launcher_add_application_abi(${PROJECT_NAME})
+endif()
+
 
 if ( ${PICO_BOARD} MATCHES "murmulator2")
 	pico_set_program_name(gameboy-color "Gameboy emulator by xrip for MURMULATOR 2.0 board")

@@ -314,8 +314,14 @@ git submodule update --init --recursive
 The emulator keeps its own graphics, audio, cartridge and settings code.
 The browser registers Game Boy ROMs, R/P recording and playback, the settings
 menu, previous ROM, Demo, palette import and (on supported builds) backplanes.
-UF2 flashing from this browser is deliberately disabled until the Resident
-boot service is integrated; selecting a firmware file does not modify flash.
+When a compatible RP2040/RP2350 Resident actually transfers control to this
+app, the browser can launch another `.uf2`: it closes its SD files, writes a
+one-shot request, unmounts SD and performs a safe reset. Only the Resident
+writes firmware flash. Install the matching updated launcher first, then
+launch Game Boy through it. A direct BOOTSEL install of Game Boy, an older
+Resident or MOS/Kickstarter has no confirmed owner token, so UF2 requests
+are refused without modifying firmware flash. The self-installing Resident
+bundle and legacy firmware suffix handoff are not enabled in this step.
 
 ```sh
 cmake -S . -B build -DPICO_BOARD=murmulator -DVGA=ON -DHDMI=OFF -DI2S=OFF

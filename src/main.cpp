@@ -23,6 +23,7 @@
 
 /* C Headers */
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <strings.h>
 
@@ -73,6 +74,11 @@ static GameGenie game_genie;
 #include "resident_services.h"
 #include "resident_keyboard.h"
 #include "launcher_client.h"
+#if CH_EMBEDDED_RESIDENT
+#include "resident_activate_hw.h"
+#include "resident_direct_boot.h"
+#include "uf2_policy.h"
+#endif
 #include "ui/ui_input.h"
 #include "ui/ui_widgets.h"
 #include "psram.h"
@@ -89,10 +95,48 @@ static GameGenie game_genie;
  * Game Boy DMG ROM size ranges from 32768 bytes (e.g. Tetris) to 1,048,576 bytes (e.g. Pokemod Red)
  */
 #define HOME_DIR (char*)"\\GB"
-extern char __flash_binary_end;
+extern "C" const uint8_t __flash_binary_end[];
 extern "C" char __flash_binary_start;
 static ch_launcher_owner_t launcher_owner;
-#define FLASH_TARGET_OFFSET (((((uintptr_t)&__flash_binary_end - XIP_BASE) / FLASH_SECTOR_SIZE) + 4) * FLASH_SECTOR_SIZE)
+#if CH_EMBEDDED_RESIDENT
+extern "C" const uint32_t __vectors[];
+extern "C" void ch_application_menu_entry(void);
+static boot_info_t launcher_boot_info;
+static bool launcher_boot_info_valid;
+static ch_install_result_t launcher_install_result = CH_INSTALL_DENIED;
+static bool launcher_install_attempted;
+
+// Capture the ROM's original boot route before SDK bootrom reset or any
+// emulator initialization. No flash write or high-XIP probe at this stage.
+static void gb_capture_boot_info() {
+    launcher_boot_info_valid = rom_get_boot_info(&launcher_boot_info);
+}
+PICO_RUNTIME_INIT_FUNC_RUNTIME(gb_capture_boot_info, "00040");
+
+static bool gb_direct_boot() {
+    return ch_direct_boot_matches(launcher_boot_info_valid, launcher_boot_info.boot_type,
+        launcher_boot_info.partition, launcher_boot_info.tbyb_and_update_info,
+        launcher_boot_info.reboot_params[0], (uintptr_t)&__flash_binary_start,
+        (uintptr_t)__vectors, (const uint8_t *)__vectors,
+        (uintptr_t)__ch_resident_bundle_start__, (uintptr_t)&ch_application_menu_entry);
+}
+
+static void gb_install_resident() {
+    if (launcher_owner.command || !gb_direct_boot()) return;
+    launcher_install_attempted = true;
+    // One temporary internal SRAM sector, not the 2 KiB core0 stack.
+    auto *sector = (uint32_t *)malloc(CH_BUNDLE_SECTOR_SIZE);
+    if (!sector) {
+        launcher_install_result = CH_INSTALL_INVALID;
+        return;
+    }
+    launcher_install_result = ch_resident_activate_embedded(CH_INSTALL_DIRECT,
+        __vectors[1], CH_EMBEDDED_PROFILE, CH_EMBEDDED_VIDEO, CH_EMBEDDED_FLAGS, sector);
+    free(sector); // success reboots into Resident and never returns
+}
+#endif
+
+#define FLASH_TARGET_OFFSET (((((uintptr_t)__flash_binary_end - XIP_BASE) / FLASH_SECTOR_SIZE) + 4) * FLASH_SECTOR_SIZE)
 #define FLASH_ROM ((const uint8_t *)(XIP_BASE + FLASH_TARGET_OFFSET))
 /* the cartridge being played: in flash, or in QSPI PSRAM when there is one */
 static const uint8_t* rom = FLASH_ROM;
@@ -113,7 +157,12 @@ static volatile uint32_t __uninitialized_ram(clocks_reset_magic);
 /* Flash is an external chip, its size does not depend on the board header.
  * Read it from JEDEC ID (0x9F) like murmulator_os2: the third ID byte is
  * log2(capacity).  Called first thing in main(), before overclocking. */
+#if CH_EMBEDDED_RESIDENT
+// PICO_FLASH_SIZE_BYTES is the SDK write ceiling, not the measured capacity.
+static size_t flash_bytes;
+#else
 static size_t flash_bytes = PICO_FLASH_SIZE_BYTES;
+#endif
 
 static void __no_inline_not_in_flash_func(detect_flash_size)() {
     uint8_t tx[4] = { 0x9f, 0, 0, 0 };
@@ -134,13 +183,18 @@ static void __no_inline_not_in_flash_func(detect_flash_size)() {
 #endif
     restore_interrupts(ints);
     /* 16 MiB is the XIP window of one chip select */
+#if CH_EMBEDDED_RESIDENT
+    flash_bytes = uf2_policy::capacity(rx[1], rx[2], rx[3]);
+#else
     if (rx[3] >= 20 && rx[3] <= 24)
         flash_bytes = (size_t)1 << rx[3];
+#endif
 }
 
 /* The ROM goes right after the firmware; the top 512 KB of the flash stay
  * untouched (pico-launcher lives in the last 260 KB). */
 static size_t flash_rom_capacity() {
+    if (flash_bytes <= (512u << 10)) return 0;
     const size_t end = flash_bytes - (512u << 10);
     return end > FLASH_TARGET_OFFSET ? end - FLASH_TARGET_OFFSET : 0;
 }
@@ -1396,8 +1450,21 @@ static bool gb_browser_backplane(void *, const char *path) {
 static bool gb_browser_firmware(void *, const char *path) {
     const uint32_t image_start = (uint32_t)(uintptr_t)&__flash_binary_start;
     if (!ch_launcher_owner_valid(launcher_owner, image_start)) {
+#if CH_EMBEDDED_RESIDENT
+        char detail[36];
+        if (launcher_install_attempted) {
+            snprintf(detail, sizeof detail, "Activation status: %u", (unsigned)launcher_install_result);
+            ui_message_box("Firmware", "Resident activation failed", detail, 38, 13, 1);
+        } else {
+            snprintf(detail, sizeof detail, "ROM:%d T:%02x P:%d U:%08lx",
+                launcher_boot_info_valid, (unsigned)launcher_boot_info.boot_type,
+                (int)launcher_boot_info.partition, (unsigned long)launcher_boot_info.reboot_params[0]);
+            ui_message_box("Firmware", "Direct boot not confirmed", detail, 38, 13, 1);
+        }
+#else
         ui_message_box("Firmware", "Resident launcher not confirmed",
                        "Start GB from updated launcher", 38, 13, 1);
+#endif
         sleep_ms(1500);
         return false;
     }
@@ -3666,6 +3733,9 @@ static void flash_setup() {
 
 int main() {
     launcher_owner = ch_launcher_take_owner((uint32_t)(uintptr_t)&__flash_binary_start);
+#if CH_EMBEDDED_RESIDENT
+    gb_install_resident();
+#endif
     // Ctrl+Home rebooted the board: start with the firmware's clocks
     const bool clocks_reset = clocks_reset_magic == CLOCKS_RESET_MAGIC;
     clocks_reset_magic = 0;

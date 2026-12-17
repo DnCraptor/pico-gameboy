@@ -1396,8 +1396,8 @@ static bool gb_browser_backplane(void *, const char *path) {
 static bool gb_browser_firmware(void *, const char *path) {
     const uint32_t image_start = (uint32_t)(uintptr_t)&__flash_binary_start;
     if (!ch_launcher_owner_valid(launcher_owner, image_start)) {
-        ui_message_box("Firmware", "No confirmed Resident boot owner",
-                       "No flash changes made", 38, 13, 1);
+        ui_message_box("Firmware", "Resident launcher not confirmed",
+                       "Start GB from updated launcher", 38, 13, 1);
         sleep_ms(1500);
         return false;
     }
@@ -1442,7 +1442,7 @@ static const char *const *gb_browser_help(void *, size_t *count) {
         "F8/Delete    Delete",
         "TXT/CSV/HEX  Import palette",
         "GBBP         Install backplane (if supported)",
-        "UF2          Requires Resident boot service",
+        "UF2          Start GB from updated Resident",
         "",
         "Esc/F1/F10/Enter closes Help"
     };
@@ -1465,8 +1465,8 @@ void filebrowser(bool backplane_supported) {
     const ch_browser_hotkey_t keys[] = {
         {0x13, 0, {"R", "Rec "}, gb_browser_rom_selected, gb_browser_record},
         {0x19, 0, {"P", "Play "}, gb_browser_rom_selected, gb_browser_play},
-        {0x44, DPAD_START | DPAD_SELECT, {"F10/START+SEL", "Menu "}, nullptr, gb_browser_settings},
-        {0x0e, DPAD_SELECT, {"SELECT", "Prev "}, nullptr, gb_browser_previous},
+        {0x44, DPAD_START | DPAD_SELECT, {"F10", "Menu"}, nullptr, gb_browser_settings},
+        {0x0e, DPAD_SELECT, {"Sel", "Prev"}, nullptr, gb_browser_previous},
         {0x01, 0, {}, nullptr, gb_browser_previous},
         {0x4e, 0, {}, nullptr, gb_browser_previous},
         {static_cast<uint16_t>(swap_ab ? 0x2c : 0x2d),

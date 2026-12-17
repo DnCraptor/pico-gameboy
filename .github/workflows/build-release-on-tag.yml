@@ -33,6 +33,8 @@ jobs:
 
       - name: Check out this repository
         uses: actions/checkout@v3
+        with:
+          submodules: recursive
 
       - name: Print Working directory
         run: echo $HOME && pwd && ls -la

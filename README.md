@@ -303,6 +303,20 @@ is required (or the Raspberry Pi Pico VS Code extension). RP2350 builds
 with HDMI, VGA or TV-SOFT also use Python 3 to pack the four built-in
 backplanes from `sd-card/GB`. The generator uses the standard library.
 
+The file browser and SD/keyboard/gamepad services are supplied by the
+`launcher` submodule (pico-launcher Common). On a fresh clone or after pulling
+an update, initialize its pinned revision before configuring the build:
+
+```sh
+git submodule update --init --recursive
+```
+
+The emulator keeps its own graphics, audio, cartridge and settings code.
+The browser registers Game Boy ROMs, R/P recording and playback, the settings
+menu, previous ROM, Demo, palette import and (on supported builds) backplanes.
+UF2 flashing from this browser is deliberately disabled until the Resident
+boot service is integrated; selecting a firmware file does not modify flash.
+
 ```sh
 cmake -S . -B build -DPICO_BOARD=murmulator -DVGA=ON -DHDMI=OFF -DI2S=OFF
 cmake --build build

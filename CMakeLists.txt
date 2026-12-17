@@ -12,32 +12,27 @@ if (EXISTS ${picoVscode})
     include(${picoVscode})
 endif()
 # ====================================================================================
-cmake_minimum_required(VERSION 3.13...3.23)
+cmake_minimum_required(VERSION 3.22...3.23)
 set(PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/boards )
-#set(PICO_PLATFORM "rp2040" CACHE STRING "Chip type")
-set(PICO_PLATFORM "rp2350" CACHE STRING "Chip type")
+set(PICO_PLATFORM "rp2040" CACHE STRING "Chip type")
+#set(PICO_PLATFORM "rp2350" CACHE STRING "Chip type")
 #set(PICO_BOARD "murmulator" CACHE STRING "Board type")
 set(PICO_BOARD "murmulator2" CACHE STRING "Board type")
 #set(PICO_BOARD "olimex-pico-pc" CACHE STRING "Board type")
 #set(PICO_BOARD "waveshare_rp2350_pizero" CACHE STRING "Board type")
 
-option(USB_HID "USB keyboard on the native USB port (TinyUSB host)" ON)
 if(${PICO_BOARD} MATCHES "waveshare_rp2350_pizero")
     # Waveshare RP2350-PiZero (z0p2): RP2350B, 16 MB flash, HDMI on GPIO32..39,
     # sound through an I2S module (PCM5102A) on GP10..12, USB keyboard.
     set(PICO_FLASH_SIZE_BYTES 16777216 CACHE STRING "" FORCE)
     set(HDMI ON CACHE BOOL "Enable HDMI display" FORCE)
-    set(USB_HID ON CACHE BOOL "USB keyboard on the native USB port (TinyUSB host)" FORCE)
-endif()
-if(${PICO_BOARD} MATCHES "olimex-pico-pc")
-    set(USB_HID ON CACHE BOOL "USB keyboard on the native USB port (TinyUSB host)" FORCE)
 endif()
 include(pico_sdk_import.cmake)
 
 project(gameboy-color C CXX ASM)
 # one place for the version: menu footer (PICO_PROGRAM_VERSION_STRING),
 # binary info and the output file name
-set(PICO_GAMEBOY_VERSION "3.3.8")
+set(PICO_GAMEBOY_VERSION "3.4.0")
 SET(BUILD_NAME "${PROJECT_NAME}")
 
 option(I2S "Enable I2S sound" OFF)
@@ -55,13 +50,12 @@ endif()
 
 #set(m1p2launcher ON)
 #set(HWAY ON)
-set(I2S ON)
+#set(I2S ON)
 #set(TFT ON)
 #set(ILI9341 ON)
 set(HDMI ON)
 #set(TV ON)
 #set(SOFTTV ON)
-set(USB_HID ON)
 set(CPU_FREQ 252)
 
 set(CMAKE_C_STANDARD 11)
@@ -76,10 +70,6 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
 
-add_subdirectory(drivers/fatfs)
-add_subdirectory(drivers/sdcard)
-add_subdirectory(drivers/ps2kbd)
-add_subdirectory(drivers/nespad)
 add_subdirectory(drivers/audio)
 
 add_subdirectory(drivers/vga-nextgen)
@@ -94,7 +84,6 @@ add_executable(${PROJECT_NAME}
         ext/minigb_apu/minigb_apu.c
         src/main.cpp
         src/game_genie.cpp
-        src/hid_app.cpp
         src/psram.c
         src/clocks.c
 )
@@ -131,6 +120,16 @@ else()
 		SET(BUILD_NAME "m1p2-${PROJECT_NAME}")
 	endif()
 endif()
+
+# Common owns the shared FATFS, SD, keyboard, gamepad and USB drivers.
+# The emulator retains its own renderer, audio, clocks and cartridge loader.
+if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/src/resident_keyboard.h")
+    message(FATAL_ERROR "Initialize/update the pico-launcher submodule (git submodule update --init launcher)")
+endif()
+add_subdirectory(launcher EXCLUDE_FROM_ALL)
+string(REGEX MATCH "^[^-]+" launcher_profile "${BUILD_NAME}")
+ch_launcher_add_common(gameboy_common PROFILE "${launcher_profile}" HID ON)
+target_link_libraries(${PROJECT_NAME} PRIVATE gameboy_common)
 
 if ( ${PICO_BOARD} MATCHES "murmulator2")
 	pico_set_program_name(gameboy-color "Gameboy emulator by xrip for MURMULATOR 2.0 board")
@@ -203,11 +202,6 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
         audio
         graphics
 
-        ps2kbd
-        sdcard
-        fatfs
-        nespad
-
         pico_runtime
         pico_stdlib
         pico_stdio
@@ -219,15 +213,6 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 
         tinyusb_board
 )
-
-if (USB_HID)
-	# USB keyboard on the native USB port (TinyUSB host, src/hid_app.cpp):
-	# Olimex PICO-PC and Waveshare RP2350-PiZero. PS/2 keeps working too.
-	target_compile_definitions(${PROJECT_NAME} PRIVATE KBDUSB)
-	target_link_libraries(${PROJECT_NAME} PRIVATE tinyusb_host)
-else()
-	target_link_libraries(${PROJECT_NAME} PRIVATE tinyusb_device)
-endif()
 
 target_link_options(${PROJECT_NAME} PRIVATE -Xlinker --print-memory-usage --data-sections)
 pico_add_extra_outputs(${PROJECT_NAME})

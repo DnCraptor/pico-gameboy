@@ -69,14 +69,17 @@ static GameGenie game_genie;
 
 #include "nespad.h"
 
-#include "ps2kbd_mrmltr.h"
+#include "browser_api.h"
+#include "resident_services.h"
+#include "resident_keyboard.h"
+#include "ui/ui_input.h"
+#include "ui/ui_widgets.h"
 #include "psram.h"
 #include "clocks.h"
 #if PICO_RP2350
 #include "flash_config.h"
 #include <hardware/structs/sysinfo.h>
 #endif
-#include "sdcard.h"
 
 
 /** Definition of ROM data
@@ -223,7 +226,6 @@ static volatile uint8_t gb_debug_phase = 0;
 static bool rom_image_damaged = false;
 
 uint8_t SCREEN[LCD_HEIGHT][LCD_WIDTH];
-static FATFS fs;
 
 /* AUDIO_SAMPLES stereo 16-bit frames: AUDIO_BUFFER_SIZE_BYTES bytes. */
 uint16_t stream[AUDIO_BUFFER_SIZE_BYTES / sizeof(uint16_t)];
@@ -310,7 +312,7 @@ static input_bits_t gamepad_bits = { false, false, false, false, false, false, f
 //-----------------------------------------------------------------------------
 
 void nespad_tick() {
-    nespad_read();
+    ch_services_gamepad_poll();
 
     if (swap_ab) {
         gamepad_bits.b = keyboard.a || (nespad_state & DPAD_A) != 0;
@@ -342,10 +344,6 @@ static bool isInReport(hid_keyboard_report_t const* report, const unsigned char 
 static volatile bool altPressed = false;
 static volatile bool ctrlPressed = false;
 static volatile uint8_t fxPressedV = 0;
-static volatile bool kbd_page_up = false;
-static volatile bool kbd_page_down = false;
-static volatile bool kbd_home = false;
-static volatile bool kbd_end = false;
 static volatile int8_t kbd_hex_key = -1;     // a hex digit just pressed in an editor
 static volatile bool kbd_hex_mode = false;   // an editor is open: A-F are hex digits
 static volatile uint8_t palette_layer_random_requested = 0;   // F1..F3: BG / OBJ0 / OBJ1
@@ -356,21 +354,20 @@ static volatile bool palette_default_requested = false;         // F9
 static volatile bool palette_editor_requested = false;          // F12
 static volatile bool filebrowser_toggle_requested = false;     // F10: game -> browser -> settings -> game
 
-/* R / P in the ROM browser arm a recording or its playback for the selected
- * cartridge.  Keyboard reports are produced on core 1. */
-static volatile bool replay_browser_active = false;
-static volatile uint8_t replay_browser_command = 0;
+/* While Common owns the browser, do not queue gameplay/menu hotkeys.
+ * The report hook still tracks held controls and reset chords on core1. */
+static volatile bool browser_active = false;
 enum replay_launch_t : uint8_t { REPLAY_LAUNCH_NORMAL, REPLAY_LAUNCH_RECORD, REPLAY_LAUNCH_PLAY };
 static replay_launch_t replay_launch = REPLAY_LAUNCH_NORMAL;
 
 void
-__not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report, hid_keyboard_report_t const* prev_report) {
+__not_in_flash_func(gb_keyboard_report)(hid_keyboard_report_t const* report, hid_keyboard_report_t const* prev_report) {
     /*    printf("HID key report modifiers %2.2X report ", report->modifier);
         for (unsigned char i: report->keycode)
             printf("%2.2X", i);
         printf("\r\n");*/
 #if VGA || HDMI || SOFTTV
-    if (render_ready && isInReport(report, HID_KEY_F11) &&
+    if (!browser_active && render_ready && isInReport(report, HID_KEY_F11) &&
         !isInReport(prev_report, HID_KEY_F11)) {
         char line[53];
         snprintf(line, sizeof line, "DBG %lu P%u PC=%04X IE=%02X IF=%02X L=%02X H%u",
@@ -381,17 +378,11 @@ __not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report, hid
         graphics_set_overlay(line, true);
     }
 #endif
-    if (replay_browser_active) {
-        if (isInReport(report, HID_KEY_R) && !isInReport(prev_report, HID_KEY_R))
-            replay_browser_command = 'R';
-        if (isInReport(report, HID_KEY_P) && !isInReport(prev_report, HID_KEY_P))
-            replay_browser_command = 'P';
-    }
     keyboard.start = isInReport(report, HID_KEY_ENTER) || isInReport(report, HID_KEY_KEYPAD_ENTER);
     keyboard.select = isInReport(report, HID_KEY_BACKSPACE) || isInReport(report, HID_KEY_ESCAPE) || isInReport(report, HID_KEY_KEYPAD_ADD);
 
     keyboard.a = isInReport(report, HID_KEY_Z) || isInReport(report, HID_KEY_O) || isInReport(report, HID_KEY_KEYPAD_0);
-    keyboard.b = isInReport(report, HID_KEY_X) || (!replay_browser_active && isInReport(report, HID_KEY_P)) || isInReport(report, HID_KEY_KEYPAD_DECIMAL);
+    keyboard.b = isInReport(report, HID_KEY_X) || (!browser_active && isInReport(report, HID_KEY_P)) || isInReport(report, HID_KEY_KEYPAD_DECIMAL);
 
     bool b7 = isInReport(report, HID_KEY_KEYPAD_7);
     bool b9 = isInReport(report, HID_KEY_KEYPAD_9);
@@ -415,13 +406,8 @@ __not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report, hid
                 kbd_hex_key = h;
     }
 
-    kbd_page_up = isInReport(report, HID_KEY_PAGE_UP);
-    kbd_page_down = isInReport(report, HID_KEY_PAGE_DOWN);
-    kbd_home = isInReport(report, HID_KEY_HOME);
-    kbd_end = isInReport(report, HID_KEY_END);
-
-    altPressed = isInReport(report, HID_KEY_ALT_LEFT) || isInReport(report, HID_KEY_ALT_RIGHT);
-    ctrlPressed = isInReport(report, HID_KEY_CONTROL_LEFT) || isInReport(report, HID_KEY_CONTROL_RIGHT);
+    altPressed = (report->modifier & (KEYBOARD_MODIFIER_LEFTALT | KEYBOARD_MODIFIER_RIGHTALT)) != 0;
+    ctrlPressed = (report->modifier & (KEYBOARD_MODIFIER_LEFTCTRL | KEYBOARD_MODIFIER_RIGHTCTRL)) != 0;
 
     if (altPressed && ctrlPressed && isInReport(report, HID_KEY_DELETE)) {
         gb_safe_reset();
@@ -430,6 +416,10 @@ __not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report, hid
         clocks_reset_magic = CLOCKS_RESET_MAGIC;
         __dmb();
         gb_safe_reset();
+    }
+    if (browser_active) {
+        fxPressedV = 0;
+        return;
     }
     if (ctrlPressed || altPressed) {
         uint8_t fxPressed = 0;
@@ -465,12 +455,6 @@ __not_in_flash_func(process_kbd_report)(hid_keyboard_report_t const* report, hid
             filebrowser_toggle_requested = true;
     }
 }
-
-Ps2Kbd_Mrmltr ps2kbd(
-    pio1,
-    PS2KBD_GPIO_FIRST,
-    process_kbd_report
-);
 
 enum : uint8_t {
     BTN_UP     = 1u << 0,
@@ -771,9 +755,6 @@ static void __time_critical_func(frame_show)() {
 /* Renderer loop on Pico's second core */
 void __time_critical_func(render_core)() {
     multicore_lockout_victim_init();
-#ifdef KBDUSB
-    tuh_init(BOARD_TUH_RHPORT);
-#endif
     graphics_init();
 #if !(VGA || HDMI || SOFTTV)
     // Framebuffer-only fallback (TFT): no scanout OSD and no backplane.
@@ -830,16 +811,13 @@ void __time_critical_func(render_core)() {
         hway_poll(); // the AY bus belongs to this core
 #endif
         if (tick >= last_input_tick + frame_tick * 1) {
-            ps2kbd.tick();
             nespad_tick();
             last_input_tick = tick;
         }
         tick = time_us_64();
 
 
-#ifdef KBDUSB
-        tuh_task();
-#endif
+        ch_services_keyboard_poll();
         tight_loop_contents();
     }
 
@@ -1070,37 +1048,9 @@ void write_cart_ram_file(struct gb_s* gb) {
 }
 
 
-typedef struct __attribute__((__packed__)) {
-    bool is_directory;
-    bool is_executable;
-    size_t size;
-    char filename[79];
-} file_item_t;
-
-#if PICO_RP2350
-constexpr int max_files = 500;
-#else
-/* RP2040: 85 bytes a file; the rest is left to the heap (I2S DMA buffer) */
-constexpr int max_files = 256;
-#endif
-static file_item_t fileItems[max_files];
-
-int compareFileItems(const void* a, const void* b) {
-    const auto* itemA = (file_item_t *)a;
-    const auto* itemB = (file_item_t *)b;
-    // Directories come first
-    if (itemA->is_directory && !itemB->is_directory)
-        return -1;
-    if (!itemA->is_directory && itemB->is_directory)
-        return 1;
-    // Sort files alphabetically
-    return strcmp(itemA->filename, itemB->filename);
-}
-
-bool isExecutable(const char pathname[255],const char *extensions) {
-    /* No copy: strdup() went to the heap and leaked on a name without a dot. */
-    const char* dot = strrchr(pathname, '.');
-    return dot != nullptr && strstr(extensions, dot + 1) != nullptr;
+static bool is_rom_filename(const char *name) {
+    const char *dot = strrchr(name, '.');
+    return dot && (!strcasecmp(dot, ".gb") || !strcasecmp(dot, ".gbc"));
 }
 
 #if PICO_RP2350
@@ -1255,20 +1205,12 @@ bool filebrowser_loadfile(const char pathname[256]) {
 
 /* Where the browser was left: re-entering it opens the same directory with
  * the same entry under the cursor (e.g. the ROM that was just played). */
-static char fb_dir[256] = "\\GB";
+static ch_browser_location_t fb_location{"\\GB", ""};
 static bool fb_menu_requested = false; // START+SELECT in the browser
-static char fb_focus[80] = "";
 static bool fb_can_cancel = false;    // browser entered from a running game
 static bool fb_canceled = false;      // F10 closed browser: resume same GB context
 static bool fb_f10_menu = false;      // ... after the settings menu (F10 cycle)
 static bool fb_rom_ready = false;     // selected ROM / previous ROM, not Demo
-
-static void fb_remember(const char* dir, const char* name) {
-    strncpy(fb_dir, dir, sizeof fb_dir - 1);
-    fb_dir[sizeof fb_dir - 1] = '\0';
-    strncpy(fb_focus, name, sizeof fb_focus - 1);
-    fb_focus[sizeof fb_focus - 1] = '\0';
-}
 
 /* Check Demo candidates on SD before replacing the current ROM in
  * PSRAM/Flash.  Peanut-GB rejects a bad header checksum or unsupported
@@ -1312,7 +1254,7 @@ static bool demo_load_next_rom(const char* after) {
         char next[80] = "";
         while (f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
             if (info.fattrib & AM_DIR) continue;
-            if (strlen(info.fname) >= sizeof next || !isExecutable(info.fname, "gbc,gb") ||
+            if (strlen(info.fname) >= sizeof next || !is_rom_filename(info.fname) ||
                 !rom_fits(info.fsize) || (cursor[0] && strcmp(info.fname, cursor) <= 0))
                 continue;
             if (!next[0] || strcmp(info.fname, next) < 0)
@@ -1334,7 +1276,7 @@ static bool demo_load_next_rom(const char* after) {
 }
 
 static bool demo_begin() {
-    snprintf(demo_dir, sizeof demo_dir, "%s", fb_dir);
+    snprintf(demo_dir, sizeof demo_dir, "%s", fb_location.directory);
     demo_current_name[0] = '\0';
     demo_active = true;
     demo_advance_pending = false;
@@ -1353,371 +1295,188 @@ static bool gbbp_try_install(const char* pathname); // a .gbbp file: install it 
 
 enum palette_import_result_e { PAL_IMPORT_4, PAL_IMPORT_12, PAL_IMPORT_16, PAL_IMPORT_FORMAT, PAL_IMPORT_IO };
 static palette_import_result_e import_palette_file(const char* pathname);
-static bool is_palette_text_file(const char* name) {
-    const char* dot = strrchr(name, '.');
-    return dot && (!strcasecmp(dot, ".txt") || !strcasecmp(dot, ".csv") || !strcasecmp(dot, ".hex"));
+static bool gb_browser_geometry(void *, ui_video_info_t *info) {
+    info->cols = TEXTMODE_COLS;
+    info->rows = TEXTMODE_ROWS;
+    return true;
 }
 
-void filebrowser(const char* executables) {
-    input_gate_t gate;
-    char basepath[256];
-    char focus[80];
-    char tmp[TEXTMODE_COLS + 1];
-    strcpy(basepath, fb_dir);
-    strcpy(focus, fb_focus);
-    constexpr int per_page = TEXTMODE_ROWS - 3;
-    replay_browser_command = 0;
-    replay_browser_active = true;
+static void gb_browser_draw(void *, const char *text, uint32_t length,
+                            uint32_t x, uint32_t y, uint8_t fg, uint8_t bg) {
+    // Common's clipped span is not necessarily NUL-terminated.
+    char line[161];
+    if (length >= sizeof line) length = sizeof line - 1;
+    memcpy(line, text, length);
+    line[length] = '\0';
+    draw_text(line, x, y, fg, bg);
+}
+
+static bool gb_browser_load(void *, const char *path) {
+    if (!filebrowser_loadfile(path)) return false;
+    fb_rom_ready = true;
+    return true;
+}
+
+static bool gb_browser_rom_selected(void *, const ch_browser_selection_t *sel) {
+    return sel->path && !sel->is_directory && is_rom_filename(sel->filename);
+}
+
+static bool gb_browser_record(void *, const ch_browser_selection_t *sel) {
+    if (!gb_browser_load(nullptr, sel->path)) return false;
+    replay_launch = REPLAY_LAUNCH_RECORD;
+    return true;
+}
+
+static bool gb_browser_play(void *, const ch_browser_selection_t *sel) {
+    if (!gb_browser_load(nullptr, sel->path)) return false;
+    replay_launch = REPLAY_LAUNCH_PLAY;
+    return true;
+}
+
+static bool gb_browser_settings(void *, const ch_browser_selection_t *) {
+    if (fb_can_cancel) {
+        fb_canceled = true;
+        fb_f10_menu = true;
+    } else {
+        fb_menu_requested = true;
+        fb_rom_ready = false;
+    }
+    return true;
+}
+
+static bool gb_browser_demo(void *, const ch_browser_selection_t *) {
+    demo_requested = true;
+    fb_rom_ready = false;
+    return true;
+}
+
+static bool gb_browser_previous(void *, const ch_browser_selection_t *) {
+    const uint8_t *previous = rom_image_damaged ? nullptr : previous_rom();
+    if (!previous) {
+        ui_message_box("Previous ROM",
+            rom_image_damaged || (rom_magic == ROM_INFO_MAGIC && rom_storage == ROM_STORAGE_INCOMPLETE)
+                ? "Previous ROM incomplete" : "No usable previous ROM",
+            "Select a cartridge", 38, 13, 1);
+        sleep_ms(1200);
+        return false;
+    }
+    fb_menu_requested = false;
+    rom = previous;
+    fb_rom_ready = true;
+    return true;
+}
+
+static bool gb_browser_import(void *, const char *path) {
+    const int w = TEXTMODE_COLS < 38 ? TEXTMODE_COLS : 38;
+    const int x = (TEXTMODE_COLS - w) / 2;
+    const int y = (TEXTMODE_ROWS - 5) / 2;
+    draw_window("Import palette", x, y, w, 5);
+    draw_text("Replacing current CUSTOM palettes", x + 1, y + 2, 13, 1);
+    sleep_ms(60);
+    const palette_import_result_e result = import_palette_file(path);
+    const char *message = result == PAL_IMPORT_4 ? "4 colours x 3 CUSTOM replaced" :
+        result == PAL_IMPORT_12 ? "12 CUSTOM colours replaced" :
+        result == PAL_IMPORT_16 ? "16 shades CUSTOM replaced" :
+        result == PAL_IMPORT_FORMAT ? "Unexpected format" : "Cannot read palette file";
+    draw_window("Import palette", x, y, w, 5);
+    draw_text(message, x + 1, y + 2,
+              result == PAL_IMPORT_4 || result == PAL_IMPORT_12 || result == PAL_IMPORT_16 ? 10 : 13, 1);
+    sleep_ms(1300);
+    return false; // keep browser open and restore focus
+}
+
+static bool gb_browser_backplane(void *, const char *path) {
+    gbbp_try_install(path);
+    return false;
+}
+
+static bool gb_browser_firmware(void *, const char *) {
+    // Common must not erase/program a second firmware from this live CRT.
+    // The Resident installation/positive-owner check is a separate step.
+    ui_message_box("Firmware", "Resident boot service not enabled",
+                  "No flash changes made", 38, 13, 1);
+    sleep_ms(1500);
+    return false;
+}
+
+static bool gb_browser_disabled(void *, const ch_browser_selection_t *) {
+    return false;
+}
+
+static const char *const *gb_browser_help(void *, size_t *count) {
+    static const char *const lines[] = {
+        "Game Boy browser",
+        "Enter/START  Open folder / run cartridge",
+        "Arrows/WASD  Move; Home/End  First/last",
+        "PgUp/PgDn    Move by half page",
+        "R/P          Record/play selected ROM",
+        "SELECT/Backspace/Esc  Previous ROM",
+        "Pad B / X    Demo (A/B swap respected)",
+        "F10 or START+SELECT  Settings",
+        "Tab          More footer shortcuts",
+        "F3/F4        View/edit selected file",
+        "F8/Delete    Delete",
+        "TXT/CSV/HEX  Import palette",
+        "GBBP         Install backplane (if supported)",
+        "UF2          Requires Resident boot service",
+        "",
+        "Esc/F1/F10/Enter closes Help"
+    };
+    *count = sizeof(lines) / sizeof(lines[0]);
+    return lines;
+}
+
+void filebrowser(bool backplane_supported) {
+    static const ch_browser_association_t files[] = {
+        {"gb", gb_browser_load, "Run "},
+        {"gbc", gb_browser_load, "Run "},
+        {"txt", gb_browser_import, "Import "},
+        {"csv", gb_browser_import, "Import "},
+        {"hex", gb_browser_import, "Import "},
+        {"gbbp", gb_browser_backplane, "Install "} // last: omit on non-backplane builds
+    };
+    // The previous Game Boy browser applies the emulator's A/B swap.
+    // Bind the other physical button to an explicitly disabled action so
+    // Common's stock B (close) does not change that behaviour.
+    const ch_browser_hotkey_t keys[] = {
+        {0x13, 0, {"R", "Rec "}, gb_browser_rom_selected, gb_browser_record},
+        {0x19, 0, {"P", "Play "}, gb_browser_rom_selected, gb_browser_play},
+        {0x44, DPAD_START | DPAD_SELECT, {"F10/START+SEL", "Menu "}, nullptr, gb_browser_settings},
+        {0x0e, DPAD_SELECT, {"SELECT", "Prev "}, nullptr, gb_browser_previous},
+        {0x01, 0, {}, nullptr, gb_browser_previous},
+        {0x4e, 0, {}, nullptr, gb_browser_previous},
+        {static_cast<uint16_t>(swap_ab ? 0x2c : 0x2d),
+         static_cast<uint32_t>(swap_ab ? DPAD_A : DPAD_B), {swap_ab ? "A/Z" : "B/X", "Demo "}, nullptr, gb_browser_demo},
+        {0x18, 0, {}, swap_ab ? nullptr : gb_browser_disabled, gb_browser_demo},
+        {0x53, 0, {}, swap_ab ? gb_browser_disabled : nullptr, gb_browser_demo},
+        {0x52, 0, {}, swap_ab ? nullptr : gb_browser_disabled, gb_browser_demo},
+        {0, static_cast<uint32_t>(swap_ab ? DPAD_B : DPAD_A), {}, gb_browser_disabled, gb_browser_demo},
+    };
+    const ch_browser_callbacks_t callbacks{nullptr, nullptr, nullptr,
+                                           gb_browser_firmware, gb_browser_help};
+    const ch_browser_options_t options{files, sizeof(files) / sizeof(files[0]) -
+        (backplane_supported ? 0u : 1u), keys, sizeof(keys) / sizeof(keys[0]), &fb_location};
+    const ui_video_backend_t video{nullptr, gb_browser_geometry, gb_browser_draw};
+
     replay_launch = REPLAY_LAUNCH_NORMAL;
-
-    DIR dir;
-    FILINFO fileInfo;
-
-    while (true) {
-        gate.arm();
-        memset(fileItems, 0, sizeof(file_item_t) * max_files);
-        int total_files = 0;
-
-        if (FR_OK != f_opendir(&dir, basepath)) {
-            if (strcmp(basepath, HOME_DIR) != 0) {
-                // the remembered directory is gone (another SD card?)
-                strcpy(basepath, HOME_DIR);
-                focus[0] = '\0';
-                continue;
-            }
-            draw_text("Failed to open directory", 1, 1, 4, 0);
-            while (true);
-        }
-
-        snprintf(tmp, TEXTMODE_COLS, "SD:\\%s", basepath);
-        draw_window(tmp, 0, 0, TEXTMODE_COLS, TEXTMODE_ROWS - 1);
-        draw_text(gb_psram_available() ? "QSPI PSRAM" : "FLASH", TEXTMODE_COLS - 11, 0, 10, 1);
-        memset(tmp, ' ', TEXTMODE_COLS);
-
-
-        draw_text(tmp, 0, 29, 0, 0);
-        auto off = 0;
-        draw_text("START", off, 29, 7, 0);
-        off += 5;
-        draw_text(" Run ", off, 29, 0, 3);
-        off += 5;
-        draw_text("SELECT", off, 29, 7, 0);
-        off += 6;
-        draw_text(" Prev ", off, 29, 0, 3);
-        off += 6;
-        draw_text("B", off, 29, 7, 0);
-        off += 1;
-        draw_text(" Demo ", off, 29, 0, 3);
-        off += 6;
-#ifndef TFT
-        if (off + 15 <= TEXTMODE_COLS) {
-            off++;
-            draw_text("R", off++, 29, 7, 0);
-            draw_text(" REC ", off, 29, 0, 3); off += 5;
-            draw_text("P", off++, 29, 7, 0);
-            draw_text(" PLAY ", off, 29, 0, 3); off += 6;
-        }
-        if (off + 10 <= TEXTMODE_COLS) { // F10: the settings (the F10 cycle)
-            off++;
-            draw_text("F10", off, 29, 7, 0); off += 3;
-            draw_text(" Menu ", off, 29, 0, 3);
-        }
-#endif
-
-        if (strlen(basepath) > 0) {
-            strcpy(fileItems[total_files].filename, "..\0");
-            fileItems[total_files].is_directory = true;
-            fileItems[total_files].size = 0;
-            total_files++;
-        }
-
-        bool files_truncated = false;
-        while (f_readdir(&dir, &fileInfo) == FR_OK && fileInfo.fname[0] != '\0') {
-            if (total_files == max_files) {
-                files_truncated = true;
-                break;
-            }
-            // Set the file item properties
-            fileItems[total_files].is_directory = fileInfo.fattrib & AM_DIR;
-            fileItems[total_files].size = fileInfo.fsize;
-            fileItems[total_files].is_executable = !(fileInfo.fattrib & AM_DIR) &&
-                (is_palette_text_file(fileInfo.fname) ||
-                 (rom_fits(fileInfo.fsize) && isExecutable(fileInfo.fname, executables)));
-            strncpy(fileItems[total_files].filename, fileInfo.fname, 78);
-            total_files++;
-        }
-        f_closedir(&dir);
-
-        qsort(fileItems, total_files, sizeof(file_item_t), compareFileItems);
-
-        if (files_truncated) {
-            draw_text(" Too many files!! ", TEXTMODE_COLS - 17, 0, 12, 3);
-        }
-
-        int offset = 0;
-        int current_item = 0;
-
-        /* Scroll the remembered entry into view, near the middle of the page
-         * when possible and clamped at the beginning/end of the list. */
-        if (focus[0]) {
-            for (int i = 0; i < total_files; ++i) {
-                if (!strcmp(fileItems[i].filename, focus)) {
-                    constexpr int preferred_row = per_page / 2;
-                    const int max_offset = total_files > per_page ? total_files - per_page : 0;
-                    offset = i > preferred_row ? i - preferred_row : 0;
-                    if (offset > max_offset) offset = max_offset;
-                    current_item = i - offset;
-                    break;
-                }
-            }
-            focus[0] = '\0';
-        }
-
-        while (true) {
-            sleep_ms(100);
-
-            const uint8_t keys = gate.read();
-            const uint8_t replay_command = replay_browser_command;
-            replay_browser_command = 0;
-            if (replay_command && total_files > 0) {
-                const file_item_t item = fileItems[offset + current_item];
-                const char* dot = strrchr(item.filename, '.');
-                if (!item.is_directory && item.is_executable && dot &&
-                    (!strcasecmp(dot, ".gb") || !strcasecmp(dot, ".gbc"))) {
-                    char fullpath[256];
-                    if (snprintf(fullpath, sizeof fullpath, "%s\\%s", basepath, item.filename) < (int)sizeof fullpath &&
-                        filebrowser_loadfile(fullpath)) {
-                        fb_remember(basepath, item.filename);
-                        fb_rom_ready = true;
-                        replay_launch = replay_command == 'R' ? REPLAY_LAUNCH_RECORD : REPLAY_LAUNCH_PLAY;
-                        replay_browser_active = false;
-                        return;
-                    }
-                    strcpy(focus, item.filename);
-                    break; // redraw after the ROM loader's status window
-                }
-            }
-
-            /* F10 cycles game -> browser -> settings -> game; without a
-             * running game: browser -> settings -> browser. */
-            if (filebrowser_toggle_requested) {
-                filebrowser_toggle_requested = false;
-                fb_remember(basepath, total_files ? fileItems[offset + current_item].filename : "");
-                replay_browser_active = false;
-                if (fb_can_cancel) {
-                    fb_canceled = true; // the game goes on after the menu
-                    fb_f10_menu = true;
-                } else {
-                    fb_menu_requested = true;
-                    fb_rom_ready = false;
-                }
-                return;
-            }
-
-            // B starts Demo; the browser never tries to boot a ROM itself.
-            if (keys & BTN_B) {
-                fb_remember(basepath, total_files ? fileItems[offset + current_item].filename : "");
-                demo_requested = true;
-                fb_rom_ready = false;
-                replay_browser_active = false;
-                return;
-            }
-
-            // START+SELECT opens settings, independently of whether a ROM exists.
-            // SELECT alone still runs the previous cartridge.
-            const uint8_t held = input_held();
-            if ((held & (BTN_START | BTN_SELECT)) == (BTN_START | BTN_SELECT) &&
-                (keys & (BTN_START | BTN_SELECT))) {
-                fb_menu_requested = true;
-                fb_rom_ready = false;
-                fb_remember(basepath, total_files ? fileItems[offset + current_item].filename : "");
-                replay_browser_active = false;
-                return;
-            }
-            if (keys & BTN_SELECT) {
-                const uint8_t* previous = rom_image_damaged ? nullptr : previous_rom();
-                if (!previous) {
-                    draw_text(rom_image_damaged || (rom_magic == ROM_INFO_MAGIC &&
-                              rom_storage == ROM_STORAGE_INCOMPLETE)
-                                  ? "Previous ROM incomplete; load another"
-                                  : "No usable previous ROM; select one",
-                              1, 1, 12, 0);
-                    sleep_ms(1200);
-                    if (total_files) strcpy(focus, fileItems[offset + current_item].filename);
-                    break; // redraw the browser without starting GB
-                }
-                fb_menu_requested = false;
-                fb_remember(basepath, total_files ? fileItems[offset + current_item].filename : "");
-                rom = previous;
-                fb_rom_ready = true;
-                replay_browser_active = false;
-                return;
-            }
-
-            if (keys & BTN_DOWN) {
-                if (offset + (current_item + 1) < total_files) {
-                    if (current_item + 1 < per_page) {
-                        current_item++;
-                    }
-                    else {
-                        offset++;
-                    }
-                }
-            }
-
-            if (keys & BTN_UP) {
-                if (current_item > 0) {
-                    current_item--;
-                }
-                else if (offset > 0) {
-                    offset--;
-                }
-            }
-
-            if (keys & BTN_RIGHT) {
-                offset += per_page;
-                if (offset + (current_item + 1) > total_files) {
-                    offset = total_files - (current_item + 1);
-                }
-            }
-
-            if (keys & BTN_LEFT) {
-                if (offset > per_page) {
-                    offset -= per_page;
-                }
-                else {
-                    offset = 0;
-                    current_item = 0;
-                }
-            }
-
-            if (total_files > 0 && (kbd_page_down || kbd_page_up || kbd_home || kbd_end)) {
-                const int last = total_files - 1;
-                const int per_page_half = per_page >> 1;
-                const int max_offset = total_files > per_page_half ? total_files - per_page_half : 0;
-                int pos = offset + current_item;
-                if (kbd_page_down) {
-                    pos += per_page_half;
-                    offset += per_page_half;
-                }
-                else if (kbd_page_up) {
-                    pos -= per_page_half;
-                    offset -= per_page_half;
-                }
-                else if (kbd_home) {
-                    pos = 0;
-                    offset = 0;
-                }
-                else {
-                    pos = last;
-                    offset = max_offset;
-                }
-                if (pos > last) pos = last;
-                if (pos < 0) pos = 0;
-                if (offset > max_offset) offset = max_offset;
-                if (offset < 0) offset = 0;
-                if (pos < offset) offset = pos;
-                if (pos >= offset + per_page_half) offset = pos - per_page_half + 1;
-                current_item = pos - offset;
-            }
-
-            if (keys & BTN_START) {
-                const auto& file_at_cursor = fileItems[offset + current_item];
-
-                if (file_at_cursor.is_directory) {
-                    if (strcmp(file_at_cursor.filename, "..") == 0) {
-                        const char* lastBackslash = strrchr(basepath, '\\');
-                        if (lastBackslash != nullptr) {
-                            // come back to the directory we have just left
-                            strncpy(focus, lastBackslash + 1, sizeof focus - 1);
-                            focus[sizeof focus - 1] = '\0';
-                            basepath[lastBackslash - basepath] = '\0';
-                        }
-                    }
-                    else {
-                        char subdir[256];
-                        if (snprintf(subdir, sizeof subdir, "%s\\%s", basepath, file_at_cursor.filename) <
-                            (int)sizeof subdir)
-                            strcpy(basepath, subdir);
-                    }
-                    break;
-                }
-
-                if (file_at_cursor.is_executable) {
-                    char fullpath[256];
-                    const bool path_ok = snprintf(fullpath, sizeof fullpath, "%s\\%s", basepath,
-                                                  file_at_cursor.filename) < (int)sizeof fullpath;
-                    if (path_ok && is_palette_text_file(file_at_cursor.filename)) {
-                        const int w = TEXTMODE_COLS < 38 ? TEXTMODE_COLS : 38;
-                        const int x = (TEXTMODE_COLS - w) / 2;
-                        const int y = (TEXTMODE_ROWS - 5) / 2;
-                        draw_window("Import palette", x, y, w, 5);
-                        draw_text("Replacing current CUSTOM palettes", x + 1, y + 2, 13, 1);
-                        sleep_ms(60); // show replacement notice, no confirmation
-                        const palette_import_result_e result = import_palette_file(fullpath);
-                        const char* message = result == PAL_IMPORT_4 ? "4 colours x 3 CUSTOM replaced" :
-                            result == PAL_IMPORT_12 ? "12 CUSTOM colours replaced" :
-                            result == PAL_IMPORT_16 ? "16 shades CUSTOM replaced" :
-                            result == PAL_IMPORT_FORMAT ? "Unexpected format" : "Cannot read palette file";
-                        draw_window("Import palette", x, y, w, 5); // clear the earlier notice
-                        draw_text(message, x + 1, y + 2,
-                                  result == PAL_IMPORT_4 || result == PAL_IMPORT_12 || result == PAL_IMPORT_16 ? 10 : 13, 1);
-                        sleep_ms(1300);
-                        strcpy(focus, file_at_cursor.filename);
-                        break; // redraw browser; never treat a palette as a ROM
-                    }
-                    if (path_ok && gbbp_try_install(fullpath)) {
-                        // its message covered the list: redraw it, same entry
-                        strcpy(focus, file_at_cursor.filename);
-                        break;
-                    }
-                    if (path_ok && filebrowser_loadfile(fullpath)) {
-                        fb_remember(basepath, file_at_cursor.filename);
-                        fb_rom_ready = true;
-                        replay_browser_active = false;
-                        return;
-                    }
-                    // the error window covered the list: redraw it, same entry
-                    strcpy(focus, file_at_cursor.filename);
-                    break;
-                }
-            }
-
-            for (int i = 0; i < per_page; i++) {
-                uint8_t color = 11;
-                uint8_t bg_color = 1;
-
-                if (offset + i < max_files) {
-                    const auto item = fileItems[offset + i];
-
-
-                    if (i == current_item) {
-                        color = 0;
-                        bg_color = 3;
-                        memset(tmp, 0xCD, TEXTMODE_COLS - 2);
-                        tmp[TEXTMODE_COLS - 2] = '\0';
-                        draw_text(tmp, 1, per_page + 1, 11, 1);
-                        snprintf(tmp, TEXTMODE_COLS - 2, " Size: %iKb, File %lu of %i ", item.size / 1024,
-                                 offset + i + 1,
-                                 total_files);
-                        draw_text(tmp, 2, per_page + 1, 14, 3);
-                    }
-
-                    const auto len = strlen(item.filename);
-                    color = item.is_directory ? 15 : color;
-                    color = item.is_executable ? 10 : color;
-                    //color = strstr((char *)rom_filename, item.filename) != nullptr ? 13 : color;
-
-                    memset(tmp, ' ', TEXTMODE_COLS - 2);
-                    tmp[TEXTMODE_COLS - 2] = '\0';
-                    memcpy(&tmp, item.filename, len < TEXTMODE_COLS - 2 ? len : TEXTMODE_COLS - 2);
-                }
-                else {
-                    memset(tmp, ' ', TEXTMODE_COLS - 2);
-                }
-                draw_text(tmp, 1, i + 1, color, bg_color);
-            }
-        }
+    browser_active = true;
+    ui_input_flush();
+    ch_services::input = 0;
+    uint32_t storage = flash_rom_capacity() ? CH_UI_STORAGE_FLASH : 0;
+    if (gb_psram_available()) storage |= CH_UI_STORAGE_PSRAM;
+    ui_browser_set_storage_services(storage);
+    const auto result = ui_video_bind(&video) ? ch_browser_run_ex(&callbacks, &options) : CH_BROWSER_ERROR;
+    ui_video_unbind();
+    ui_input_flush();
+    filebrowser_toggle_requested = false;
+    browser_active = false;
+    if (result != CH_BROWSER_ACTION && fb_can_cancel) {
+        fb_canceled = true;
+        fb_f10_menu = false;
+    }
+    if (result == CH_BROWSER_ERROR) {
+        draw_text("Browser unavailable", 1, 1, 12, 0);
+        sleep_ms(1000);
     }
 }
 
@@ -1884,9 +1643,7 @@ static bool clocks_apply(const clock_settings_t& s) {
 #else
         i2s_reclock(&i2s_config);
 #endif
-        nespad_reclock(clock_get_hz(clk_sys) / 1000);
-        ps2kbd.reclock();
-        sdcard_reclock();
+        ch_services_reclock();
     }
     if (core1) multicore_lockout_end_blocking();
     clocks_info_update();
@@ -2934,7 +2691,7 @@ static void palette_hotkeys_clear() {
     palette_save_requested = palette_default_requested = palette_editor_requested = false;
 }
 
-/* F1..F3, F6, F7, F8, F9, F12 - see process_kbd_report();
+/* F1..F3, F6, F7, F8, F9, F12 - see gb_keyboard_report();
  * returns true after the palette editor (keys may still be held) */
 static bool handle_palette_hotkeys() {
     const uint8_t random_layer = palette_layer_random_requested;
@@ -3889,8 +3646,9 @@ int main() {
     /* QMI CS1 setup before core1 starts: the probe briefly blocks XIP */
     gb_psram_init();
 
-    ps2kbd.init_gpio();
-    nespad_begin(clock_get_hz(clk_sys) / 1000, NES_GPIO_CLK, NES_GPIO_DATA, NES_GPIO_LAT);
+    ch_keyboard_set_report_hook(gb_keyboard_report);
+    ch_services_input_use_core1();
+    ch_services_input_init();
 
     sem_init(&vga_start_semaphore, 0, 1);
     critical_section_init(&frame_lock);
@@ -3922,9 +3680,9 @@ int main() {
     i2s_init(&i2s_config);
 #endif
 
-    FRESULT fr = f_mount(&fs, "", 1);
-    if (FR_OK != fr) {
-        printf("E f_mount error: %s (%d)\n", FRESULT_str(fr), fr);
+    const bool sd_mounted = ch_services_sd_mount();
+    if (!sd_mounted) {
+        printf("E SD mount error\n");
         /// TODO: error handling
         while(1);
     } else {
@@ -3971,17 +3729,17 @@ int main() {
                 demo_active = false;
                 // Put the browser cursor on the ROM the Demo ended with,
                 // if it is in the directory the browser is showing.
-                if (demo_current_name[0] && strcmp(demo_dir, fb_dir) == 0)
-                    snprintf(fb_focus, sizeof fb_focus, "%s", demo_current_name);
+                if (demo_current_name[0] && strcmp(demo_dir, fb_location.directory) == 0)
+                    snprintf(fb_location.filename, sizeof fb_location.filename, "%s", demo_current_name);
             }
         }
-        if (FR_OK == fr && !browser_rom_preloaded && !demo_loaded) {
+        if (sd_mounted && !browser_rom_preloaded && !demo_loaded) {
             fb_rom_ready = false; // a previous browser selection is not a new launch
             graphics_set_mode(TEXTMODE_DEFAULT);
 #if BACKPLANE
-            filebrowser("gbc,gb,gbbp"); // .gbbp: a backplane to install
+            filebrowser(true); // .gbbp: a backplane to install
 #else
-            filebrowser("gbc,gb");
+            filebrowser(false);
 #endif
             if (demo_requested) { // B from the browser
                 demo_requested = false;
@@ -4077,9 +3835,9 @@ int main() {
                 replay_stop();
                 graphics_set_mode(TEXTMODE_DEFAULT);
 #if BACKPLANE
-                filebrowser("gbc,gb,gbbp");
+                filebrowser(true);
 #else
-                filebrowser("gbc,gb");
+                filebrowser(false);
 #endif
                 fb_can_cancel = false;
                 graphics_set_mode(GRAPHICSMODE_DEFAULT);

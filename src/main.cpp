@@ -1617,6 +1617,9 @@ extern "C" void ch_application_menu_entry(void) {
 bool restart = false;
 /* Start/Play recording from the menu: the loaded ROM is started again */
 static bool menu_relaunch_rom = false;
+/* Opened from the browser (F10, START+SELECT): Start/Play recording take the
+ * ROM under the cursor, as R / P there; opened in a game: the loaded ROM. */
+static bool menu_from_browser = false;
 
 enum menu_type_e {
     NONE,
@@ -3527,7 +3530,8 @@ static bool menu_item_selectable(const unsigned i) {
     if (item.type == CHEATS) return gb_initialized && cheats_available;
     // the loaded ROM is started again: it must be intact
     if (item.type == START_RECORD || item.type == PLAY_RECORD)
-        return gb_initialized && !rom_image_damaged && rom_file[0];
+        return menu_from_browser ? is_rom_filename(fb_location.filename)
+                                 : gb_initialized && !rom_image_damaged && rom_file[0];
     // Save states, per-game colours and the editor require a valid GB context.
     if (!gb_initialized &&
         (item.callback == &save || item.callback == &load ||
@@ -3681,7 +3685,15 @@ void menu() {
                     case START_RECORD:
                     case PLAY_RECORD:
                         if (activate && menu_item_selectable(i)) {
-                            // as R / P in the file browser, for the loaded ROM
+                            if (menu_from_browser) {
+                                // the ROM under the browser cursor
+                                static char path[sizeof(fb_location.directory) + sizeof(fb_location.filename)];
+                                snprintf(path, sizeof path, "%s\\%s", fb_location.directory, fb_location.filename);
+                                const bool loaded = gb_browser_load(nullptr, path);
+                                menu_frame();
+                                prev_keys = input_held();
+                                if (!loaded) break;
+                            }
                             replay_launch = item->type == START_RECORD ? REPLAY_LAUNCH_RECORD
                                                                        : REPLAY_LAUNCH_PLAY;
                             menu_relaunch_rom = true;
@@ -4009,7 +4021,9 @@ int main() {
         // the menu.  On Return, visit the ROM browser instead of running GB.
         if (fb_menu_requested) {
             fb_menu_requested = false;
+            menu_from_browser = true;
             menu();
+            menu_from_browser = false;
             restart = false;
             continue;
         }
@@ -4063,7 +4077,9 @@ int main() {
         input_gate_t game_gate;
         if (fb_menu_requested) {
             fb_menu_requested = false;
+            menu_from_browser = true;
             menu();
+            menu_from_browser = false;
             cgb_palette_reset(); // the menu may have changed the video palette
         }
         game_gate.arm();
@@ -4107,7 +4123,9 @@ int main() {
                     fb_canceled = false;
                     if (fb_f10_menu) { // F10 in the browser: the settings, then the game
                         fb_f10_menu = false;
+                        menu_from_browser = true;
                         menu();
+                        menu_from_browser = false;
                         cgb_palette_reset(); // the menu may have changed the video palette
                         if (restart) break;  // Start Demo / another ROM from the menu
                     }

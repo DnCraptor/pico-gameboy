@@ -113,7 +113,7 @@ Selecting a `.gbbp` file installs it as the backplane (see below).
 | Return to game | |
 | Save state / Load state | the slot |
 | Reset to ROM select | |
-| Start recording game / Play recording game | the loaded cartridge is started again recording / playing its input, as R / P in the browser |
+| Start recording game / Play recording game | as R / P in the browser: the ROM under the browser cursor (the menu opened from the browser) or the running one (opened in a game) is started recording / playing its input |
 | Demo time, Demo name OSD, Demo timer OSD | Demo mode settings |
 | Start Demo | |
 | Swap AB <> BA | swap the A and B buttons |

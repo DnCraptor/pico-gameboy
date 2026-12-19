@@ -68,8 +68,8 @@ Emulator shortcuts in a game:
 | Ctrl+F1 … Ctrl+F8 | save the game state to slot 1–8 |
 | Alt+F1 … Alt+F8 | load the game state from slot 1–8 |
 | F1, F2, F3 | a new random palette for the background, sprites 0, sprites 1 |
-| F6 | new random palettes for all three |
-| F7 | new random palettes, saved for this game |
+| F6 | new random palettes for all three, on the fly: the Palette setting stays as it is, nothing is saved |
+| F7 | new random palettes as Palette: CUSTOM, saved for this game |
 | F8 | save the colours shown now for this game |
 | F9 | all palettes back to AUTO |
 | F12 | palette editor |
@@ -100,14 +100,18 @@ Selecting a `.gbbp` file installs it as the backplane (see below).
 
 | Item | Meaning |
 |---|---|
+| Return to game | |
+| Save state / Load state | the slot |
+| Reset to ROM select | |
+| Start recording game / Play recording game | the loaded cartridge is started again recording / playing its input, as R / P in the browser |
+| Demo time, Demo name OSD, Demo timer OSD | Demo mode settings |
+| Start Demo | |
 | Swap AB <> BA | swap the A and B buttons |
 | Palette, BG / OBJ0 / OBJ1 | colours of Game Boy games: one selector for all three palettes, or each palette separately under CUSTOM |
 | 16 shades | a 16-shade preset for Game Boy games (OFF — the palettes above) |
 | Palette editor | edit the 12 colours |
 | (game preset) | link / unlink the colours to this game |
 | LCD ghosting | mix every Game Boy frame with the previous one |
-| Demo time, Demo name OSD, Demo timer OSD | Demo mode settings |
-| Save state / Load state | the slot |
 | TV system, Colors | TV-SOFT: PAL / NTSC, colour or black and white |
 | Screen | 2x, 3x, Full |
 | Backplane | show the picture around the game in 2x and 3x |
@@ -115,7 +119,8 @@ Selecting a `.gbbp` file installs it as the backplane (see below).
 | Gray lines, Gray level | the LCD grid (VGA, HDMI; 2x and 3x) |
 | Clocks | the CPU clock and the flash / PSRAM clock limits (see below) |
 | Game Genie | toggle cheats or enter a code for the current game |
-| Start Demo, Reset to ROM select, Return to game | |
+| Unlink all sticky game palettes | every `/.config/gbc/<ROM file>.ini` is moved to `/.config/gbc/unlinked/` (kept on the card) |
+| Hard Reset | reset the board (Return to launcher when started from the launcher) |
 
 ## Clocks
 
@@ -183,7 +188,9 @@ replaces the CUSTOM colours: the `RRGGBB` values in it are read in order,
 OBJ0, OBJ1, 16 — the CUSTOM 16-shade preset.
 
 F7 and F8 save the colours of a game as `/.config/gbc/<ROM file>.ini`; the
-preset is applied whenever that cartridge is started.
+preset is applied whenever that cartridge is started. It applies to that
+cartridge only: the next one (in Demo mode too) gets the Palette setting
+again, and the settings file never takes a game's colours.
 
 **16 shades** replaces the palettes with a 16-shade preset; with LCD
 ghosting the transition from one shade to another gets its own colour.
@@ -274,6 +281,7 @@ state items of the menu). States are kept in `/.config/gbc`.
 /GB/                                      cartridges (.gb, .gbc), backplanes (.gbbp)
 /.config/gbc/<board>/<video>/config.ini  settings
 /.config/gbc/<ROM file>.ini               the colours of a game
+/.config/gbc/unlinked/<ROM file>.ini      colours unlinked by the menu
 /.config/gbc/<ROM title>[_<slot>].save    save states
 /.config/gbc/replay/<title>-<tag>.gbr     input recordings
 /.config/gbc/backplane.gbbp               the installed backplane

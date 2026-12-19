@@ -330,6 +330,13 @@ static uint32_t custom_shades16[16] = {
     0x303030, 0x202020, 0x101010, 0x000000
 };
 static bool game_ini_linked = false;
+/* The palette of config.ini.  A game's .ini only overrides the palette while
+ * that game runs: the next game (Demo included) starts from these again, and
+ * config.ini never gets a game's palette. */
+static uint8_t palette_all_global = PALETTE_AUTO;
+static uint8_t palette_index_global[LAYER_COUNT] = { PALETTE_AUTO, PALETTE_AUTO, PALETTE_AUTO };
+static uint32_t custom_rgb_global[LAYER_COUNT][4];
+static bool palette_from_game = false; // the colours in use came from the game's .ini
 static char cheat_rom_path[256];
 static bool cheats_available = false;
 static GameGenie::LoadResult cheat_load_result = GameGenie::LoadResult::Missing;
@@ -1583,6 +1590,8 @@ extern "C" void ch_application_menu_entry(void) {
 }
 
 bool restart = false;
+/* Start/Play recording from the menu: the loaded ROM is started again */
+static bool menu_relaunch_rom = false;
 
 enum menu_type_e {
     NONE,
@@ -1593,8 +1602,11 @@ enum menu_type_e {
     SAVE,
     LOAD,
     ROM_SELECT,
+    START_RECORD,
+    PLAY_RECORD,
     START_DEMO,
     GAME_INI,
+    UNLINK_ALL,
     PALETTE_EDITOR,
     CHEATS,
     CLOCKS,
@@ -2438,6 +2450,22 @@ static void update_palette() {
     palette16_apply();
 }
 
+/* config.ini's palette <-> the palette in use */
+static void palette_global_capture() {
+    palette_all_global = palette_all;
+    memcpy(palette_index_global, palette_index, sizeof palette_index_global);
+    memcpy(custom_rgb_global, custom_rgb, sizeof custom_rgb_global);
+    palette16_global = palette16_select;
+}
+
+static void palette_global_restore() {
+    palette_all = palette_all_global;
+    memcpy(palette_index, palette_index_global, sizeof palette_index);
+    memcpy(custom_rgb, custom_rgb_global, sizeof custom_rgb);
+    palette16_select = palette16_global;
+    palette_from_game = false;
+}
+
 /* the colours saved for a game: /.config/gbc/<ROM file name>.ini */
 static bool game_palette_ini_path(char* pathname, const size_t size) {
     if (!rom_file[0]) return false;
@@ -2551,21 +2579,62 @@ static bool game_ini_action() {
     if (!game_palette_ini_path(pathname, sizeof pathname)) return false;
     if (game_ini_linked) {
         const FRESULT fr = f_unlink(pathname);
-        if (fr == FR_OK || fr == FR_NO_FILE) game_ini_linked = false;
+        if (fr == FR_OK || fr == FR_NO_FILE) {
+            game_ini_linked = false;
+            if (palette_from_game) { // back to the palette of the settings
+                palette_global_restore();
+                randomize_random_layers();
+                update_palette();
+            }
+        }
     }
     else if (write_game_palette_ini()) {
         game_ini_linked = true;
+        palette_from_game = true;
     }
     return false;
 }
 
 static void apply_game_palette_on_load() {
-    palette16_select = palette16_global;
+    // Every game starts from the palette of the settings, not from the
+    // previous game's linked one (it used to stay CUSTOM for good).
+    palette_global_restore();
     game_ini_linked = game_palette_ini_exists();
-    if (!load_game_palette_ini()) {
+    palette_from_game = load_game_palette_ini();
+    if (!palette_from_game) {
         randomize_random_layers(); // new colours for every game
         update_palette();
     }
+}
+
+/* "Unlink all sticky game palettes": the game .ini files are moved to
+ * /.config/gbc/unlinked/ (kept on the card, can be moved back by hand) */
+static constexpr const char UNLINKED_DIR[] = CONFIG_DIR "/unlinked";
+static unsigned unlink_all_game_palettes() {
+    static DIR dir;     // static: core 0 has a small stack
+    static FILINFO info;
+    static char from[280], to[300];
+    unsigned moved = 0;
+    config_mkdirs();
+    f_mkdir(UNLINKED_DIR);
+    if (f_opendir(&dir, CONFIG_DIR) != FR_OK) return 0;
+    while (f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
+        if (info.fattrib & AM_DIR) continue;
+        const size_t len = strlen(info.fname);
+        if (len < 5 || strcasecmp(info.fname + len - 4, ".ini") != 0) continue;
+        snprintf(from, sizeof from, CONFIG_DIR "/%s", info.fname);
+        snprintf(to, sizeof to, "%s/%s", UNLINKED_DIR, info.fname);
+        f_unlink(to); // an older copy of the same game
+        if (f_rename(from, to) == FR_OK) ++moved;
+    }
+    f_closedir(&dir);
+    game_ini_linked = game_palette_ini_exists();
+    if (palette_from_game && !game_ini_linked) {
+        palette_global_restore();
+        randomize_random_layers();
+        if (gb_initialized && !gb.cgb.cgbMode) update_palette();
+    }
+    return moved;
 }
 
 
@@ -2817,13 +2886,30 @@ static bool handle_palette_hotkeys() {
         randomize_layer(layer);
         update_palette();
     }
-    if (shuffle || shuffle_no_save) {
-        palette_all = PALETTE_RANDOM;
-        randomize_random_layers();
+    if (shuffle_no_save && !shuffle) {
+        /* F6: new colours on the fly; the selectors (Palette: RANDOM, BGB, ...)
+         * stay as they are - the colours last until the palette is updated */
+        for (unsigned layer = 0; layer < LAYER_COUNT; layer++) {
+            randomize_layer(layer);
+            memcpy(pal_rgb[layer], random_rgb[layer], sizeof pal_rgb[layer]);
+        }
+        palette_apply();
+        palette16_apply();
+    }
+    if (shuffle) {
+        /* F7: new colours as Palette: CUSTOM, linked to the game */
+        for (unsigned layer = 0; layer < LAYER_COUNT; layer++) {
+            randomize_layer(layer);
+            memcpy(custom_rgb[layer], random_rgb[layer], sizeof custom_rgb[layer]);
+            palette_index[layer] = PALETTE_CUSTOM;
+        }
+        palette_all = PALETTE_CUSTOM;
         update_palette();
     }
-    if ((shuffle || save_game) && write_game_palette_ini())
+    if ((shuffle || save_game) && write_game_palette_ini()) {
         game_ini_linked = true;
+        palette_from_game = true;
+    }
     if (to_default) {
         palette_all = PALETTE_AUTO;
         update_palette();
@@ -2918,9 +3004,28 @@ static bool handle_palette_hotkeys() {
     "RANDOM           ", \
     "CUSTOM           "
 
+/* At most TEXTMODE_ROWS - 2 lines (the title and the build line): the
+ * BACKPLANE builds have no separators. */
 const MenuItem menu_items[] = {
     //{ "Player 1: %s",        ARRAY, &player_1_input, 2, { "Keyboard ", "Gamepad 1", "Gamepad 2" }},
     //{ "Player 2: %s",        ARRAY, &player_2_input, 2, { "Keyboard ", "Gamepad 1", "Gamepad 2" }},
+    { "Return to game", RETURN },
+    { "Save state: %i", INT, &save_slot, &save, 8 },
+    { "Load state: %i", INT, &save_slot, &load, 8 },
+    { "Reset to ROM select", ROM_SELECT },
+    { "Start recording game", START_RECORD },
+    { "Play recording game", PLAY_RECORD },
+#if !BACKPLANE
+    {},
+#endif
+    { "Demo time:      %s", ARRAY, &demo_duration, nullptr, 7,
+      { "15 sec", "30 sec", "45 sec", "1 min ", "2 min ", "3 min ", "5 min ", "10 min" } },
+    { "Demo name OSD:  %s", ARRAY, &demo_name, nullptr, 1, { "OFF", "ON " } },
+    { "Demo timer OSD: %s", ARRAY, &demo_timer_osd, nullptr, 1, { "OFF", "ON " } },
+    { "Start Demo", START_DEMO },
+#if !BACKPLANE
+    {},
+#endif
     { "Swap AB <> BA:  %s", ARRAY, &swap_ab,  nullptr, 1, {"NO ", "YES"}},
     { "Palette:      %s", ARRAY, &palette_all, nullptr, PALETTE_CUSTOM,
         { PALETTE_NAMES }
@@ -2941,22 +3046,11 @@ const MenuItem menu_items[] = {
     { "Palette editor", PALETTE_EDITOR },
     { "", GAME_INI, nullptr, &game_ini_action },
     { "LCD ghosting:   %s", ARRAY, &lcd_ghosting, nullptr, 1, { "OFF", "ON " } },
-    {},
-    { "Demo time:      %s", ARRAY, &demo_duration, nullptr, 7,
-      { "15 sec", "30 sec", "45 sec", "1 min ", "2 min ", "3 min ", "5 min ", "10 min" } },
-    { "Demo name OSD:  %s", ARRAY, &demo_name, nullptr, 1, { "OFF", "ON " } },
-    { "Demo timer OSD: %s", ARRAY, &demo_timer_osd, nullptr, 1, { "OFF", "ON " } },
-    { "Save state: %i", INT, &save_slot, &save, 8 },
-    { "Load state: %i", INT, &save_slot, &load, 8 },
 #if SOFTTV
-    { "" },
     { "TV system %s", ARRAY, &tv_system, nullptr, 1, { "PAL ", "NTSC" } },
     { "Colors: %s", ARRAY, &tv_color, nullptr, 1, { "NO ", "YES" } },
 #endif
 #if VGA || HDMI || SOFTTV
-#if !BACKPLANE
-    { "" },
-#endif
     { "Screen:     %s", ARRAY, &screen_scale, nullptr, 2, { "2x  ", "3x  ", "Full" } },
 #if BACKPLANE
     { "Backplane:  %s", ARRAY, &backplane, nullptr, 1, { "OFF", "ON " } },
@@ -2979,17 +3073,13 @@ const MenuItem menu_items[] = {
 #if VGA || HDMI
     { "Gray level: %s", ARRAY, &gray_level, nullptr, 3, { "0", "1", "2", "3" } },
 #endif
-#if !BACKPLANE
-    {},
-#endif
-{ "Clocks", CLOCKS }, // its own screen: CPU, flash and PSRAM clocks
-{ "Press START / Enter to apply", NONE },
+    { "Clocks", CLOCKS }, // its own screen: CPU, flash and PSRAM clocks
     { "Game Genie", CHEATS },
-    { "Start Demo", START_DEMO },
-    { "Reset to ROM select", ROM_SELECT },
+    { "Unlink all sticky game palettes", UNLINK_ALL },
     { "Hard Reset", HARD_RESET },
-    { "Return to game", RETURN }
 };
+static_assert(sizeof(menu_items) / sizeof(MenuItem) <= TEXTMODE_ROWS - 2,
+              "the menu does not fit the screen");
 #define MENU_ITEMS_NUMBER (sizeof(menu_items) / sizeof (MenuItem))
 
 /* key=value text: a new key never invalidates an existing file */
@@ -3098,6 +3188,8 @@ static void f_load_conf(void) {
         backplane_skin = BACKPLANE_GREEN;
 #endif
     for (unsigned layer = 0; layer < LAYER_COUNT; layer++) randomize_layer(layer);
+    palette_global_capture();
+    palette_from_game = false;
 }
 
 static void f_save_conf(void) {
@@ -3105,16 +3197,17 @@ static void f_save_conf(void) {
     config_mkdirs();
     config_path(pathname, sizeof pathname);
     static char text[768];
-    palette16_global = palette16_select;
+    // a game's linked palette is not the palette of the settings
+    if (!palette_from_game) palette_global_capture();
     int len = snprintf(text, sizeof text, "swap_ab=%u\r\ntv_system=%u\r\nscreen=%u\r\npalette_all=%u\r\nlcd_ghosting=%u\r\ndemo_duration=%u\r\ndemo_name=%u\r\ndemo_timer_osd=%u\r\n",
-                       (unsigned)swap_ab, (unsigned)tv_system, (unsigned)screen_scale, (unsigned)palette_all,
+                       (unsigned)swap_ab, (unsigned)tv_system, (unsigned)screen_scale, (unsigned)palette_all_global,
                        (unsigned)lcd_ghosting, (unsigned)demo_duration, (unsigned)demo_name,
                        (unsigned)demo_timer_osd);
     for (unsigned i = 0; i < LAYER_COUNT && len > 0 && len < (int)sizeof text; i++)
         len += snprintf(text + len, sizeof text - len, "palette%u=%u\r\ncustom%u=%06lX,%06lX,%06lX,%06lX\r\n",
-                        i, (unsigned)palette_index[i], i,
-                        (unsigned long)custom_rgb[i][0], (unsigned long)custom_rgb[i][1],
-                        (unsigned long)custom_rgb[i][2], (unsigned long)custom_rgb[i][3]);
+                        i, (unsigned)palette_index_global[i], i,
+                        (unsigned long)custom_rgb_global[i][0], (unsigned long)custom_rgb_global[i][1],
+                        (unsigned long)custom_rgb_global[i][2], (unsigned long)custom_rgb_global[i][3]);
     if (len > 0 && len < (int)sizeof text)
         len += snprintf(text + len, sizeof text - len, "palette16=%u\r\ncustom16=", (unsigned)palette16_global);
     for (unsigned i = 0; i < 16 && len > 0 && len < (int)sizeof text; i++)
@@ -3200,6 +3293,7 @@ static palette_import_result_e import_palette_file(const char* pathname) {
     for (unsigned layer = 0; layer < LAYER_COUNT; layer++)
         palette_index[layer] = PALETTE_CUSTOM;
     if (gb_initialized && !gb.cgb.cgbMode) update_palette();
+    palette_from_game = false; // an imported palette is the palette of the settings
     f_save_conf();
     return found == 4 ? PAL_IMPORT_4 : found == 12 ? PAL_IMPORT_12 : PAL_IMPORT_16;
 }
@@ -3406,6 +3500,9 @@ static bool menu_item_selectable(const unsigned i) {
     const MenuItem& item = menu_items[i];
     if (item.type == NONE) return false;
     if (item.type == CHEATS) return gb_initialized && cheats_available;
+    // the loaded ROM is started again: it must be intact
+    if (item.type == START_RECORD || item.type == PLAY_RECORD)
+        return gb_initialized && !rom_image_damaged && rom_file[0];
     // Save states, per-game colours and the editor require a valid GB context.
     if (!gb_initialized &&
         (item.callback == &save || item.callback == &load ||
@@ -3556,6 +3653,30 @@ void menu() {
                             return;
                         }
                         break;
+                    case START_RECORD:
+                    case PLAY_RECORD:
+                        if (activate && menu_item_selectable(i)) {
+                            // as R / P in the file browser, for the loaded ROM
+                            replay_launch = item->type == START_RECORD ? REPLAY_LAUNCH_RECORD
+                                                                       : REPLAY_LAUNCH_PLAY;
+                            menu_relaunch_rom = true;
+                            demo_active = demo_requested = demo_advance_pending = false;
+                            f_save_conf();
+                            apply_video_settings();
+                            restart = true;
+                            return;
+                        }
+                        break;
+                    case UNLINK_ALL:
+                        if (activate) {
+                            char line[TEXT_BUFFER_COLS];
+                            snprintf(line, sizeof line, "Unlinked: %u (moved to %s)",
+                                     unlink_all_game_palettes(), UNLINKED_DIR);
+                            draw_text(line, 1, TEXTMODE_ROWS - 1, 12, 1);
+                            sleep_ms(1300);
+                            menu_frame();
+                        }
+                        break;
                     case ROM_SELECT:
                         if (activate) {
                             demo_active = demo_requested = demo_advance_pending = false;
@@ -3606,6 +3727,8 @@ void menu() {
                     if (!dmg || !rom_file[0]) color = 6;
                     break;
                 case CHEATS:
+                case START_RECORD:
+                case PLAY_RECORD:
                     snprintf(result, TEXTMODE_COLS, "%s", item->text);
                     if (!menu_item_selectable(i)) color = 6;
                     break;
@@ -3819,6 +3942,11 @@ int main() {
         /* The automatic demonstration advances without opening a browser.
          * The regular F10 path sets browser_rom_preloaded for a manual ROM. */
         bool demo_loaded = false;
+        if (menu_relaunch_rom) { // Start/Play recording in the menu
+            menu_relaunch_rom = false;
+            browser_rom_preloaded = !rom_image_damaged;
+            if (!browser_rom_preloaded) replay_launch = REPLAY_LAUNCH_NORMAL;
+        }
         if (demo_requested || (demo_active && demo_advance_pending))
             graphics_set_mode(TEXTMODE_DEFAULT);
         if (demo_requested) {

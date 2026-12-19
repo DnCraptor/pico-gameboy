@@ -32,7 +32,7 @@ include(pico_sdk_import.cmake)
 project(gameboy-color C CXX ASM)
 # one place for the version: menu footer (PICO_PROGRAM_VERSION_STRING),
 # binary info and the output file name
-set(PICO_GAMEBOY_VERSION "3.4.1")
+set(PICO_GAMEBOY_VERSION "3.4.2")
 SET(BUILD_NAME "${PROJECT_NAME}")
 
 option(I2S "Enable I2S sound" OFF)
@@ -50,7 +50,7 @@ endif()
 
 #set(m1p2launcher ON)
 #set(HWAY ON)
-#set(I2S ON)
+set(I2S ON)
 #set(TFT ON)
 #set(ILI9341 ON)
 set(HDMI ON)

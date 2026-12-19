@@ -560,6 +560,31 @@ struct input_gate_t {
     }
 };
 
+/* Quick save / load from the gamepad, as in pico-nes: START+DOWN saves,
+ * START+UP loads the current slot (the same files as Ctrl/Alt+Fx and the
+ * menu).  After the action START/UP/DOWN are hidden from the game until each
+ * of them is released, so neither the combo nor its release reaches it. */
+static uint8_t quick_mask = 0; // BTN_* hidden from the game
+static bool save();
+static bool load();
+
+static void quick_save_load() {
+    const uint32_t pad = nespad_state;
+    const bool start = (pad & DPAD_START) != 0, select = (pad & DPAD_SELECT) != 0;
+    const bool up = (pad & DPAD_UP) != 0, down = (pad & DPAD_DOWN) != 0;
+    // a masked button stays masked until it is released
+    if (!start) quick_mask &= (uint8_t)~BTN_START;
+    if (!up) quick_mask &= (uint8_t)~BTN_UP;
+    if (!down) quick_mask &= (uint8_t)~BTN_DOWN;
+    // START+SELECT is the menu, UP+DOWN together is ambiguous;
+    // a masked START has already been used
+    if (start && !select && !(quick_mask & BTN_START) && up != down) {
+        if (down) save();
+        else load();
+        quick_mask = (uint8_t)(BTN_START | (up ? BTN_UP : 0) | (down ? BTN_DOWN : 0));
+    }
+}
+
 /**
  * Returns a byte from the ROM file at the given address.
  */
@@ -4170,7 +4195,8 @@ int main() {
 
             // Replay input belongs to the emulated frame AFTER all host/menu
             // actions; loading a saved state can rewind replay_frame above.
-            const uint8_t game_keys = replay_begin_frame(game_gate.read());
+            quick_save_load();
+            const uint8_t game_keys = replay_begin_frame(game_gate.read() & (uint8_t)~quick_mask);
             gb.direct.joypad_bits.up = !(game_keys & BTN_UP);
             gb.direct.joypad_bits.down = !(game_keys & BTN_DOWN);
             gb.direct.joypad_bits.left = !(game_keys & BTN_LEFT);

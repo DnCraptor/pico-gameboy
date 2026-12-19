@@ -80,6 +80,16 @@ Emulator shortcuts in a game:
 
 A — A, B — B, Start — START, Select — SELECT, Start+Select — menu.
 
+| Gamepad | Action |
+|---|---|
+| START + DOWN | quick save (current slot) |
+| START + UP | quick load (current slot) |
+
+Hold the direction first and then press START: if START is pressed first,
+the game sees it alone for a frame and may pause. After a quick save / load,
+START, UP and DOWN are hidden from the game until released. The current slot
+is the one of the Save state / Load state items, or the last Ctrl/Alt+Fx.
+
 ### Cartridge browser
 
 | Key | Action |

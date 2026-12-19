@@ -51,13 +51,19 @@ static uint32_t divisor_for(const uint32_t clock_hz) {
 /* QMI window-0 timing for clk_sys = clock_hz, computed before the switch
  * (64-bit divisions call into the flash).  As pico-386: the boot flash rate
  * and the boot RXDELAY, chip select setup, hold and deselect times are kept
- * in nanoseconds; flash_setting only lowers the rate further.
+ * in nanoseconds while flash_setting is at or below the boot rate.
  * Without a boot profile: sample at the falling SCK edge (RXDELAY = the
  * divisor, at most 7) and one more cycle of select setup above 100 MHz. */
 static uint32_t timing_for(const uint32_t clock_hz) {
     uint32_t t;
-    if (boot_hz && flash_timing_for_clock(boot_timing, boot_hz, clock_hz,
-                                          flash_setting * 1000000u, &t))
+    /* The boot profile keeps the boot flash rate (about 50 MHz: the bootrom's
+     * divisor 3 at 150 MHz) and could only lower it, so a limit above that did
+     * nothing.  Above the boot rate the divisor follows flash_setting. */
+    uint32_t boot_div = (boot_timing & QMI_M0_TIMING_CLKDIV_BITS) >> QMI_M0_TIMING_CLKDIV_LSB;
+    if (!boot_div) boot_div = 256u;
+    const bool above_boot_rate = boot_hz && flash_setting * 1000000u > boot_hz / boot_div;
+    if (boot_hz && !above_boot_rate &&
+        flash_timing_for_clock(boot_timing, boot_hz, clock_hz, flash_setting * 1000000u, &t))
         return t;
     const uint32_t d = divisor_for(clock_hz);
     const uint32_t rx = d < 7u ? d : 7u;

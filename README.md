@@ -280,6 +280,12 @@ previous one. A save state made while recording remembers its place in the
 recording: loading it truncates the recording there and continues along a
 new branch.
 
+## Activity LED
+
+The built-in LED is on only while the SD card is accessed or the flash is
+erased or programmed (a cartridge written to the flash, the settings and
+saves on the card); XIP reads of the flash and the PSRAM do not light it.
+
 ## Save states
 
 Ctrl+F1 … Ctrl+F8 save, Alt+F1 … Alt+F8 load (or the Save state / Load

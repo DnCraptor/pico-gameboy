@@ -82,6 +82,7 @@ static GameGenie game_genie;
 #include "ui/ui_input.h"
 #include "ui/ui_widgets.h"
 #include "psram.h"
+#include "activity_led.h"
 #include "clocks.h"
 #if PICO_RP2350
 #include "flash_config.h"
@@ -1266,9 +1267,7 @@ bool filebrowser_loadfile(const char pathname[256]) {
                 }
             }
             target += FLASH_SECTOR_SIZE;
-            gpio_put(PICO_DEFAULT_LED_PIN, target >> 13 & 1);
         }
-        gpio_put(PICO_DEFAULT_LED_PIN, true);
         memset(buffer, 0, FLASH_SECTOR_SIZE);
     }
     f_close(&file);
@@ -3892,6 +3891,7 @@ static void flash_setup() {
 #endif
 
 int main() {
+    activity_led_init(); // the LED: SD card and flash erase/program only
     launcher_owner = ch_launcher_take_owner((uint32_t)(uintptr_t)&__flash_binary_start);
 #if CH_EMBEDDED_RESIDENT
     gb_install_resident();
@@ -3925,14 +3925,6 @@ int main() {
     // draw_text() into a NULL text_buffer is lost.
     while (!render_ready) tight_loop_contents();
 
-    gpio_init(PICO_DEFAULT_LED_PIN);
-    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
-    for (int i = 0; i < 6; i++) {
-        sleep_ms(33);
-        gpio_put(PICO_DEFAULT_LED_PIN, true);
-        sleep_ms(33);
-        gpio_put(PICO_DEFAULT_LED_PIN, false);
-    }
 
 #if HWAY
     hway_init(); // the AY chips play the sound, nothing paces the emulator

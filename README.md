@@ -336,6 +336,7 @@ git submodule update --init --recursive
 ```
 
 USB gamepads (XInput, DualShock 4 / DualSense, HID pads) are read by Common too and act as an SNES pad on port 1.
+Murmulator I2C joysticks on the NES connector (Wii, PCF8574/PCF8575 and MCP23017 button boards, NES and SEGA pads through them) are found at power-on and read the same way.
 The emulator keeps its own graphics, audio, cartridge and settings code.
 The browser registers Game Boy ROMs, R/P recording and playback, the settings
 menu, previous ROM, Demo, palette import and (on supported builds) backplanes.

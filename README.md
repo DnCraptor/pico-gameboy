@@ -335,6 +335,7 @@ an update, initialize its pinned revision before configuring the build:
 git submodule update --init --recursive
 ```
 
+USB gamepads (XInput, DualShock 4 / DualSense, HID pads) are read by Common too and act as an SNES pad on port 1.
 The emulator keeps its own graphics, audio, cartridge and settings code.
 The browser registers Game Boy ROMs, R/P recording and playback, the settings
 menu, previous ROM, Demo, palette import and (on supported builds) backplanes.

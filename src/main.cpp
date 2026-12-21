@@ -3464,7 +3464,8 @@ static void clocks_menu() {
         const uint8_t held = input_held();
         const uint8_t pressed = held & ~previous;
         previous = held;
-        if ((pressed & BTN_B) || filebrowser_toggle_requested) {
+        // B, or Select / Esc / Backspace as in the other emulators' Clocks
+        if ((pressed & (BTN_B | BTN_SELECT)) || filebrowser_toggle_requested) {
             filebrowser_toggle_requested = false;
             if (applied) f_save_conf(); // the clocks work: keep them
             return;
@@ -3511,7 +3512,7 @@ static void clocks_menu() {
         draw_text(clocks_info_psram, 2, 10, 6, 0);
 #endif
         draw_text("Left/Right: change  A/Start: apply", 2, 12, 7, 0);
-        draw_text("B: back (saves what was applied)", 2, 13, 7, 0);
+        draw_text("B/Esc: back (saves what was applied)", 2, 13, 7, 0);
         draw_text("Flash and PSRAM run at the CPU", 2, 15, 7, 0);
         draw_text("clock divided by an integer.", 2, 16, 7, 0);
         draw_text("No picture: Ctrl+Home restarts", 2, 18, 7, 0);

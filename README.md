@@ -335,6 +335,12 @@ an update, initialize its pinned revision before configuring the build:
 git submodule update --init --recursive
 ```
 
+Configure then checks out the current pico-launcher `main` in `launcher/`
+(CMake option `LAUNCHER_FOLLOW_MAIN`, ON by default), so a launcher change
+needs no new submodule revision here. Without network or with local changes
+in `launcher/` the build uses what is checked out; `-DLAUNCHER_FOLLOW_MAIN=OFF`
+builds the recorded revision (release builds).
+
 USB gamepads (XInput, DualShock 4 / DualSense, HID pads) are read by Common too and act as an SNES pad on port 1.
 Murmulator I2C joysticks on the NES connector (Wii, PCF8574/PCF8575 and MCP23017 button boards, NES and SEGA pads through them) are found at power-on and read the same way.
 The emulator keeps its own graphics, audio, cartridge and settings code.
@@ -343,11 +349,10 @@ menu, previous ROM, Demo, palette import and (on supported builds) backplanes.
 When a compatible RP2040/RP2350 Resident actually transfers control to this
 app, the browser can launch another `.uf2`: it closes its SD files, writes a
 one-shot request, unmounts SD and performs a safe reset. Only the Resident
-writes firmware flash. Install the matching updated launcher first, then
-launch Game Boy through it. A direct BOOTSEL install of Game Boy, an older
-Resident or MOS/Kickstarter has no confirmed owner token, so UF2 requests
-are refused without modifying firmware flash. The self-installing Resident
-bundle and legacy firmware suffix handoff are not enabled in this step.
+writes firmware flash. The UF2 (RP2040 and RP2350) carries a matching
+Resident: started directly (BOOTSEL), Game Boy installs it once and restarts
+through it. An older Resident or MOS/Kickstarter has no confirmed owner
+token, so UF2 requests are refused without modifying firmware flash.
 
 ```sh
 cmake -S . -B build -DPICO_BOARD=murmulator -DVGA=ON -DHDMI=OFF -DI2S=OFF

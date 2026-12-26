@@ -74,6 +74,7 @@ static GameGenie game_genie;
 #include "resident_services.h"
 #include "resident_keyboard.h"
 #include "launcher_client.h"
+#include "resident_high.h"
 #if CH_EMBEDDED_RESIDENT
 #include "resident_activate_hw.h"
 #include "resident_direct_boot.h"
@@ -103,7 +104,7 @@ static ch_launcher_owner_t launcher_owner;
 extern "C" const uint32_t __vectors[];
 extern "C" void ch_application_menu_entry(void);
 static ch_install_result_t launcher_install_result = CH_INSTALL_DENIED;
-static bool launcher_install_attempted;
+static bool launcher_install_failed; // reported by the browser
 #if PICO_RP2040
 /* RP2040 has no ROM boot record: direct is this image's own SDK BOOT2 in
    sector zero (an installed Resident's BOOT2 vectors to 0x10FC0100). */
@@ -132,18 +133,26 @@ static bool gb_direct_boot() {
 }
 #endif
 
-static void gb_install_resident() {
+/* The Resident stays in this image. When another firmware is chosen in the
+   browser, it leaves an order and resets; here, before anything else uses the
+   flash, the Resident is copied to the top and gets control to flash the UF2.
+   What is already there is identified first (gb_browser_firmware() asks).
+   An ordinary start writes nothing to the top flash (as pico-nes). */
+static void gb_run_install_order() {
+    const ch_install_order_t order = ch_launcher_take_install();
+    if (!order.pending) return;
+    launcher_install_failed = true; // success never returns
     if (launcher_owner.command || !gb_direct_boot()) return;
-    launcher_install_attempted = true;
-    // One temporary internal SRAM sector, not the 2 KiB core0 stack.
+    // One temporary internal SRAM sector, not the core0 stack.
     auto *sector = (uint32_t *)malloc(CH_BUNDLE_SECTOR_SIZE);
     if (!sector) {
         launcher_install_result = CH_INSTALL_INVALID;
         return;
     }
-    launcher_install_result = ch_resident_activate_embedded(CH_INSTALL_DIRECT,
-        __vectors[1], CH_EMBEDDED_PROFILE, CH_EMBEDDED_VIDEO, CH_EMBEDDED_FLAGS, sector);
-    free(sector); // success reboots into Resident and never returns
+    launcher_install_result = ch_resident_activate_request(CH_INSTALL_DIRECT,
+        __vectors[1], CH_EMBEDDED_PROFILE, CH_EMBEDDED_VIDEO, CH_EMBEDDED_FLAGS, sector,
+        order.overwrite_unknown, &order.hash);
+    free(sector);
 }
 #endif
 
@@ -1488,15 +1497,29 @@ static bool gb_browser_backplane(void *, const char *path) {
     return false;
 }
 
+static bool firmware_message(const char *line1, const char *line2) {
+    ui_message_box("Firmware", line1, line2, 38, 13, 1);
+    sleep_ms(2500);
+    return false;
+}
+
+/* Another firmware is flashed by the launcher's Resident from the top of the
+   flash: the one that started this firmware, or the copy embedded in this
+   image (copied there on demand, as pico-nes). */
 static bool gb_browser_firmware(void *, const char *path) {
     const uint32_t image_start = (uint32_t)(uintptr_t)&__flash_binary_start;
-    if (!ch_launcher_owner_valid(launcher_owner, image_start)) {
+    const bool resident = ch_launcher_owner_valid(launcher_owner, image_start);
+    uint32_t command = CH_HANDOFF_FLASH, hash;
+    if (!resident) {
+        const ch_high_kind_t high = ch_high_identify_flash();
 #if CH_EMBEDDED_RESIDENT
-        char detail[36];
-        if (launcher_install_attempted) {
-            snprintf(detail, sizeof detail, "Activation status: %u", (unsigned)launcher_install_result);
-            ui_message_box("Firmware", "Resident activation failed", detail, 38, 13, 1);
-        } else {
+        const bool direct = gb_direct_boot();
+        if (high == CH_HIGH_MOS)
+            return firmware_message("Murmulator OS is in the top flash",
+                                    direct ? "Kept. Flash this UF2 by BOOTSEL"
+                                           : "Hard Reset, then run the UF2 there");
+        if (!direct) {
+            char detail[36];
 #if PICO_RP2040
             // the BOOT2 in sector zero: valid CRC, vectoring to another owner
             const uint8_t *boot2 = (const uint8_t *)XIP_BASE;
@@ -1507,33 +1530,38 @@ static bool gb_browser_firmware(void *, const char *path) {
                 launcher_boot_info_valid, (unsigned)launcher_boot_info.boot_type,
                 (int)launcher_boot_info.partition, (unsigned long)launcher_boot_info.reboot_params[0]);
 #endif
-            ui_message_box("Firmware", "Direct boot not confirmed", detail, 38, 13, 1);
+            return firmware_message("Started by another loader", detail);
+        }
+        command = CH_HANDOFF_INSTALL;
+        if (high == CH_HIGH_UNKNOWN) {
+            if (!ch_browser_confirm("Unknown data in the top flash",
+                                    "Overwrite it with the launcher?",
+                                    "Enter/START = Yes  Esc/SELECT = No"))
+                return false;
+            command = CH_HANDOFF_INSTALL_OVER;
         }
 #else
-        ui_message_box("Firmware", "Resident launcher not confirmed",
-                       "Start GB from updated launcher", 38, 13, 1);
+        return firmware_message(high == CH_HIGH_MOS ? "Murmulator OS is in the top flash"
+                                                    : "Resident launcher not confirmed",
+                                high == CH_HIGH_MOS ? "Hard Reset, then run the UF2 there"
+                                                    : "Start GB from updated launcher");
 #endif
-        sleep_ms(1500);
-        return false;
     }
     // Entering the browser has already closed replay files. Keep the
     // existing settings persistence policy; no new cartridge-save policy.
     f_save_conf();
-    uint32_t hash;
-    if (!ch_launcher_prepare_flash(launcher_owner, image_start, path, &hash)) {
-        ui_message_box("Firmware", "Cannot prepare UF2 request",
-                       "No flash changes made", 38, 13, 1);
-        sleep_ms(1500);
-        return false;
-    }
+    if (!(resident ? ch_launcher_prepare_flash(launcher_owner, image_start, path, &hash)
+                   : ch_launcher_write_request(path, &hash)))
+        return firmware_message("Cannot prepare UF2 request", "No flash changes made");
+    if (!resident)
+        ui_message_box("Firmware", "Copying the launcher...", "The screen goes dark meanwhile",
+                       38, 15, 1);
     if (!ch_services_sd_unmount()) {
         f_unlink(CH_HANDOFF_REQUEST_FILE);
-        ui_message_box("Firmware", "Cannot unmount SD",
-                       "No flash changes made", 38, 13, 1);
-        sleep_ms(1500);
-        return false;
+        return firmware_message("Cannot unmount SD", "No flash changes made");
     }
-    ch_handoff_set(CH_HANDOFF_FLASH, hash);
+    if (!resident) sleep_ms(1000); // the message above
+    ch_handoff_set(command, hash);
     gb_safe_reset();
     return false; // reset never returns
 }
@@ -1557,7 +1585,7 @@ static const char *const *gb_browser_help(void *, size_t *count) {
         "F8/Delete    Delete",
         "TXT/CSV/HEX  Import palette",
         "GBBP         Install backplane (if supported)",
-        "UF2          Start GB from updated Resident",
+        "UF2          Flash and start it (launcher)",
         "",
         "Esc/F1/F10/Enter closes Help"
     };
@@ -1604,7 +1632,17 @@ void filebrowser(bool backplane_supported) {
     uint32_t storage = flash_rom_capacity() ? CH_UI_STORAGE_FLASH : 0;
     if (gb_psram_available()) storage |= CH_UI_STORAGE_PSRAM;
     ui_browser_set_storage_services(storage);
-    const auto result = ui_video_bind(&video) ? ch_browser_run_ex(&callbacks, &options) : CH_BROWSER_ERROR;
+    const bool bound = ui_video_bind(&video);
+#if CH_EMBEDDED_RESIDENT
+    if (bound && launcher_install_failed) { // the order of the last start was not done
+        char detail[36];
+        snprintf(detail, sizeof detail, "Status: %u", (unsigned)launcher_install_result);
+        launcher_install_failed = false;
+        firmware_message(launcher_install_result == CH_INSTALL_OCCUPIED
+                             ? "The top flash is occupied" : "Cannot copy the launcher", detail);
+    }
+#endif
+    const auto result = bound ? ch_browser_run_ex(&callbacks, &options) : CH_BROWSER_ERROR;
     ui_video_unbind();
     ui_input_flush();
     filebrowser_toggle_requested = false;
@@ -3572,8 +3610,11 @@ static bool menu_item_selectable(const unsigned i) {
 void menu() {
     bool exit = false;
     FILINFO marker;
-    const bool return_to_launcher = f_stat("/.firmware", &marker) == FR_OK &&
-                                    !(marker.fattrib & AM_DIR);
+    const bool return_to_launcher =
+#if CH_EMBEDDED_RESIDENT
+        !gb_direct_boot() && // nobody to return to: the marker is a leftover
+#endif
+        f_stat("/.firmware", &marker) == FR_OK && !(marker.fattrib & AM_DIR);
 #if VGA || HDMI || SOFTTV
     // Keep the REC bar out of the text menu, resume it at the next game frame.
     if (replay_mode == REPLAY_RECORD) graphics_set_overlay(nullptr, false);
@@ -3912,7 +3953,7 @@ int main() {
     activity_led_init(); // the LED: SD card and flash erase/program only
     launcher_owner = ch_launcher_take_owner((uint32_t)(uintptr_t)&__flash_binary_start);
 #if CH_EMBEDDED_RESIDENT
-    gb_install_resident();
+    gb_run_install_order();
 #endif
     // Ctrl+Home rebooted the board: start with the firmware's clocks
     const bool clocks_reset = clocks_reset_magic == CLOCKS_RESET_MAGIC;
@@ -3963,6 +4004,9 @@ int main() {
     } else {
         f_mkdir(HOME_DIR);
         f_load_conf();
+#if CH_EMBEDDED_RESIDENT
+        if (launcher_install_failed) f_unlink(CH_HANDOFF_REQUEST_FILE); // the order was not done
+#endif
         apply_video_settings();
         /* The clocks of config.ini.  Ctrl+Home (no picture) or SELECT
          * (Backspace / Esc, the pad's Select) held at power-on (a board that

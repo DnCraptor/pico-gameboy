@@ -346,13 +346,25 @@ Murmulator I2C joysticks on the NES connector (Wii, PCF8574/PCF8575 and MCP23017
 The emulator keeps its own graphics, audio, cartridge and settings code.
 The browser registers Game Boy ROMs, R/P recording and playback, the settings
 menu, previous ROM, Demo, palette import and (on supported builds) backplanes.
-When a compatible RP2040/RP2350 Resident actually transfers control to this
-app, the browser can launch another `.uf2`: it closes its SD files, writes a
-one-shot request, unmounts SD and performs a safe reset. Only the Resident
-writes firmware flash. The UF2 (RP2040 and RP2350) carries a matching
-Resident: started directly (BOOTSEL), Game Boy installs it once and restarts
-through it. An older Resident or MOS/Kickstarter has no confirmed owner
-token, so UF2 requests are refused without modifying firmware flash.
+
+A `.uf2` chosen in the browser is flashed by the launcher. When the launcher
+started this firmware, it gets control at once. Otherwise (Game Boy flashed by
+BOOTSEL) the copy of the launcher inside this firmware is used: every build
+for RP2040 and RP2350 carries one for its board and video. It stays in the
+lower flash; only when a `.uf2` is chosen is it copied to the top 256 KB,
+where it flashes the `.uf2`. Starting Game Boy writes nothing there (as pico-nes).
+
+What is already in the top flash is found first:
+
+| Top flash | What happens |
+| --- | --- |
+| empty | the launcher is copied |
+| the launcher | it is updated if it differs |
+| Murmulator OS / MOS2 | it is kept; run the `.uf2` from the OS or by BOOTSEL |
+| something else | Game Boy asks; without a "Yes" nothing is written |
+
+The `m1p2launcher` build carries no launcher: it is made to be started by one.
+"Return to launcher" is offered only when a launcher started this firmware.
 
 ```sh
 cmake -S . -B build -DPICO_BOARD=murmulator -DVGA=ON -DHDMI=OFF -DI2S=OFF

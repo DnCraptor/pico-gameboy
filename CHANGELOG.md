@@ -1,4 +1,7 @@
 # Unreleased
+- The launcher is no longer written to the top flash when the emulator starts: it stays inside the firmware and is copied there only to flash another `.uf2` chosen in the browser (as pico-nes; pico-launcher ce9395a)
+- The top flash is checked first: Murmulator OS / MOS2 is kept, unknown data is overwritten only after a "Yes"
+- "Return to launcher" only when a launcher started the firmware (a `/.firmware` left on the card is ignored after flashing by BOOTSEL)
 - Clocks screen instead of Overclocking: the CPU clock, the core voltage (RP2350: Auto or 1.30..1.80 V, as murm386), the flash (RP2350: a limit in MHz, RP2040: the divider) and the PSRAM clock limit, with the clocks and the voltage really in use
 - clocks applied while running: the video, sound, NES pad, PS/2 keyboard, SD card and HW AY clocks follow the CPU clock (before, overclocking from the menu moved the video clock and the monitor lost the picture)
 - clocks saved in config.ini on leaving the Clocks screen after a successful apply (cpu_freq, flash_freq / flash_div, psram_freq, voltage); Ctrl+Home (no picture) or SELECT held at power-on (a hang) restarts with the firmware's clocks and saves them

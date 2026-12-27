@@ -1855,6 +1855,7 @@ static const char* config_platform_name() {
     if (strcmp(PICO_BOARD, "murmulator2") == 0) return "m2p2";
     if (strcmp(PICO_BOARD, "olimex-pico-pc") == 0) return "pcp2";
     if (strcmp(PICO_BOARD, "waveshare_rp2350_pizero") == 0) return "z0p2";
+    if (strcmp(PICO_BOARD, "pico_computer_3") == 0) return "pc3p2";
     return "m1p2";
 #else
     if (strcmp(PICO_BOARD, "murmulator2") == 0) return "m2p1";

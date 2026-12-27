@@ -20,6 +20,7 @@ murmulator:VGA HDMI SOFTTV:PWM I2S HWAY
 murmulator2:VGA HDMI:PWM I2S
 olimex-pico-pc:HDMI:PWM
 waveshare_rp2350_pizero:HDMI:I2S
+pico_computer_3:HDMI:I2S
 "
 
 build_one() {

@@ -42,7 +42,7 @@ echo Ninja: %NINJA%
 echo Source: %SRC%
 
 set /a COUNT=0
-set "TOTAL=15"
+set "TOTAL=16"
 
 rem board, video outputs, sound outputs - as wired on the board
 for %%V in (VGA HDMI SOFTTV) do for %%A in (PWM I2S HWAY) do (
@@ -53,6 +53,7 @@ for %%V in (VGA HDMI) do for %%A in (PWM I2S) do (
 )
 call :build_one olimex-pico-pc HDMI PWM || exit /b 1
 call :build_one waveshare_rp2350_pizero HDMI I2S || exit /b 1
+call :build_one pico_computer_3 HDMI I2S || exit /b 1
 
 echo.
 echo All %TOTAL% variants built.

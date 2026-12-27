@@ -20,6 +20,7 @@ Current version: **3.2.9**
 | MURMULATOR 2.0 | `m2p2` | VGA, HDMI | PWM, I2S (TDA1387) |
 | Olimex RP2040-PICO-PC with a Pico 2 | `PCp2` | HDMI (DVI connector) | PWM (3.5 mm jack) |
 | Waveshare RP2350-PiZero | `z0p2` | mini-HDMI | I2S (an external PCM5102A module on GP10..12) |
+| Pico Computer 3 | `PC3p2` | HDMI | I2S (the DAC of the board) |
 
 The release builds target **RP2350 / ARM Cortex-M33**. RP2040 builds
 (`m1p1`, `m2p1`, `PCp1`) still compile, without the backplane (no room in
@@ -140,7 +141,9 @@ Selecting a `.gbbp` file installs it as the backplane (see below).
   firmware starts at the clock in its file name.
 - **Voltage** (RP2350): Auto (1.70 V above 378 MHz, otherwise 1.60 V) or
   1.30 … 1.80 V; the line under it shows the core voltage in use. RP2040
-  runs at 1.30 V.
+  runs at 1.30 V. On the Pico Computer 3 the core supply is a regulator of
+  the board (1.35 V before version 3.4, 1.6 V from it): Voltage changes
+  nothing there, and with 1.35 V do not expect more than 378 MHz.
 - **Flash max** (RP2350): 66, 84, 100, 133 or 166 MHz — the highest clock
   the flash chip may get (66 at start). The flash runs at the CPU clock
   divided by an integer; the line under it shows the result, for example
@@ -234,7 +237,7 @@ Game Boy Color games keep their own colours.
 | Build suffix | Output |
 |---|---|
 | `PWM` | PWM on the board's sound pins |
-| `I2S` | an I2S DAC (TDA1387 on MURMULATOR, PCM5102A module on RP2350-PiZero) |
+| `I2S` | an I2S DAC (TDA1387 on MURMULATOR, PCM5102A module on RP2350-PiZero, the DAC of the Pico Computer 3) |
 | `I2S-CS4334` | an I2S DAC CS4334 |
 | `AY-3-8910` | hardware AY-3-8910 / TurboSound (MURMULATOR 1.x only) |
 

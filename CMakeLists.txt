@@ -42,7 +42,7 @@ include(pico_sdk_import.cmake)
 project(gameboy-color C CXX ASM)
 # one place for the version: menu footer (PICO_PROGRAM_VERSION_STRING),
 # binary info and the output file name
-set(PICO_GAMEBOY_VERSION "3.4.5")
+set(PICO_GAMEBOY_VERSION "3.4.6")
 SET(BUILD_NAME "${PROJECT_NAME}")
 
 option(I2S "Enable I2S sound" OFF)
@@ -66,7 +66,16 @@ endif()
 #set(HDMI ON)
 #set(TV ON)
 set(SOFTTV ON)
-set(CPU_FREQ 252)
+# The CPU clock the firmware starts with (Clocks in the menu changes it);
+# the file name carries it.
+set(CPU_FREQ "" CACHE STRING "CPU clock at start, MHz (empty: 252 for HDMI on RP2350, otherwise 378)")
+if (NOT CPU_FREQ)
+    if (HDMI AND NOT TFT AND PICO_PLATFORM MATCHES "rp2350")
+        set(CPU_FREQ 252)
+    else()
+        set(CPU_FREQ 378)
+    endif()
+endif()
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -179,6 +188,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
         ext/minigb_apu
 )
 
+target_compile_definitions(${PROJECT_NAME} PRIVATE CPU_FREQ=${CPU_FREQ})
 IF(TFT)
     target_link_libraries(${PROJECT_NAME} PRIVATE st7789)
     target_compile_definitions(${PROJECT_NAME} PRIVATE TFT)
@@ -193,10 +203,7 @@ IF(TFT)
     ENDIF()
 ELSEIF(HDMI)
     target_link_libraries(${PROJECT_NAME} PRIVATE hdmi)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE
-        HDMI
-        CPU_FREQ=${CPU_FREQ}
-    )
+    target_compile_definitions(${PROJECT_NAME} PRIVATE HDMI)
     SET(BUILD_NAME "${BUILD_NAME}-HDMI-${CPU_FREQ}")
     set(launcher_video HDMI)
 ELSEIF(TV)

@@ -6,7 +6,9 @@
 
 #define ZERO 1
 #define BOARD_Z0 1
+#ifndef CPU_FREQ
 #define CPU_FREQ 252
+#endif
 
 // QSPI PSRAM on QMI CS1 (src/psram.c): probed at start, used for ROMs if found
 #define PSRAM_CS1_GPIO_RP2350A 8

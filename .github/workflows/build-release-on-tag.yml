@@ -86,7 +86,5 @@ jobs:
         with:
           files: |
             bin/Release/**.uf2
-
-          body_path: CHANGELOG.md
           
          

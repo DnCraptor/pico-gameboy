@@ -234,7 +234,9 @@ void st7789_dma_pixels(const uint16_t* pixels, const uint num_pixels) {
     dma_channel_hw_addr(st7789_chan)->ctrl_trig = ctrl | DMA_CH0_CTRL_TRIG_INCR_READ_BITS;
 }
 
-void __inline __scratch_y("refresh_lcd") refresh_lcd() {
+// main RAM, not SCRATCH_Y: with it there the RP2040 core0 stack did not fit
+// (as in pico-launcher; the m1p1 and m2p1 TFT builds did not link)
+void __inline __not_in_flash("refresh_lcd") refresh_lcd() {
     switch (graphics_mode) {
         case TEXTMODE_DEFAULT:
             lcd_set_window(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);

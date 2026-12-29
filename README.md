@@ -10,28 +10,29 @@ retro-computer hardware. It is based on the
 [minigb_apu](https://github.com/baines/MiniGBS) sound emulation; the original
 port is [xrip/pico-gameboy](https://github.com/xrip/pico-gameboy).
 
-Current version: **3.2.9**
+Current version: **3.4.6**
 
 ## Supported boards
 
 | Board | Firmware prefix | Video | Sound |
 |---|---|---|---|
-| MURMULATOR 1.x (also MURMULATOR Ultimate v2.x) | `m1p2` | VGA, HDMI, TV-SOFT | PWM, I2S (TDA1387), AY-3-8910 |
-| MURMULATOR 2.0 | `m2p2` | VGA, HDMI | PWM, I2S (TDA1387) |
+| MURMULATOR 1.x (also MURMULATOR Ultimate v2.x) | `m1p2` | VGA, HDMI, TV-SOFT, TFT | PWM, I2S (TDA1387), AY-3-8910 |
+| MURMULATOR 2.0 | `m2p2` | VGA, HDMI, TFT | PWM, I2S (TDA1387) |
 | Olimex RP2040-PICO-PC with a Pico 2 | `PCp2` | HDMI (DVI connector) | PWM (3.5 mm jack) |
-| Waveshare RP2350-PiZero | `z0p2` | mini-HDMI | I2S (an external PCM5102A module on GP10..12) |
+| Waveshare RP2350-PiZero | `z0p2` | mini-HDMI | I2S (an external PCM5102A module on GP10..12), PWM (GP10, GP11) |
 | Pico Computer 3 | `PC3p2` | HDMI | I2S (the DAC of the board) |
 
-The release builds target **RP2350 / ARM Cortex-M33**. RP2040 builds
-(`m1p1`, `m2p1`, `PCp1`) still compile, without the backplane (no room in
-RAM).
+The main target is **RP2350 / ARM Cortex-M33**. The first three boards also
+have firmware for RP2040 (`m1p1`, `m2p1`, `PCp1`), without the backplane (no
+room in RAM). The release files are listed in [Builds](#builds).
 
 ## Features
 
 - Game Boy and Game Boy Color emulation (Peanut-GB)
 - SD-card cartridge browser (`.gb`, `.gbc`)
-- PS/2 and USB keyboards, NES gamepads
-- VGA, HDMI and software PAL/NTSC composite output (**TV-SOFT**)
+- PS/2 and USB keyboards, NES and USB gamepads, Murmulator I2C joysticks
+- VGA, HDMI, software PAL/NTSC composite output (**TV-SOFT**) and TFT
+  displays (ST7789, ILI9341)
 - PWM, I2S and hardware AY-3-8910 / TurboSound sound
 - QSPI PSRAM for cartridges on RP2350 modules that have it
 - screen sizes 2x, 3x and full screen; a Game Boy Color backplane around
@@ -238,7 +239,6 @@ Game Boy Color games keep their own colours.
 |---|---|
 | `PWM` | PWM on the board's sound pins |
 | `I2S` | an I2S DAC (TDA1387 on MURMULATOR, PCM5102A module on RP2350-PiZero, the DAC of the Pico Computer 3) |
-| `I2S-CS4334` | an I2S DAC CS4334 |
 | `AY-3-8910` | hardware AY-3-8910 / TurboSound (MURMULATOR 1.x only) |
 
 The AY build maps the Game Boy channels onto two AY chips: the two squares
@@ -306,7 +306,8 @@ state items of the menu). States are kept in `/.config/gbc`.
 /.config/gbc/backplane.gbbp               the installed backplane
 ```
 
-`<board>` is `m1p2`, `m2p2`, `pcp2` or `z0p2`, `<video>` — `vga`, `hdmi`,
+`<board>` is `m1p2`, `m2p2`, `pcp2`, `z0p2` or `pc3p2` (RP2040: `m1p1`,
+`m2p1`, `pcp1`), `<video>` — `vga`, `hdmi`,
 `softtv`, `tv` or `tft`. The settings of older versions (`/GB/gb.conf`) are
 read once if there is no `config.ini`.
 
@@ -366,7 +367,6 @@ What is already in the top flash is found first:
 | Murmulator OS / MOS2 | it is kept; run the `.uf2` from the OS or by BOOTSEL |
 | something else | Game Boy asks; without a "Yes" nothing is written |
 
-The `m1p2launcher` build carries no launcher: it is made to be started by one.
 "Return to launcher" is offered only when a launcher started this firmware.
 
 ```sh
@@ -376,11 +376,14 @@ cmake --build build
 
 | Option | Meaning |
 |---|---|
-| `PICO_BOARD` | `murmulator` (default), `murmulator2`, `olimex-pico-pc`, `waveshare_rp2350_pizero` |
-| `PICO_PLATFORM` | `rp2350` (default) or `rp2040` |
-| `HDMI` (default ON), `VGA`, `SOFTTV`, `TV`, `TFT` (+ `ILI9341`) | the video output; the first one set wins in the order TFT, HDMI, TV, SOFTTV, otherwise VGA |
-| `I2S` (default ON), `I2S_CS4334`, `HWAY` | the sound output; with all OFF — PWM |
-| `m1p2launcher` | the m1p2-launcher memory map |
+| `PICO_BOARD` | `murmulator` (default), `murmulator2`, `olimex-pico-pc`, `waveshare_rp2350_pizero`, `pico_computer_3` |
+| `PICO_PLATFORM` | `rp2040` (default) or `rp2350`; `pico_computer_3` is always `rp2350` |
+| `HDMI`, `VGA`, `SOFTTV`, `TV`, `TFT` (+ `ILI9341`) | the video output; the first one set wins in the order TFT, HDMI, TV, SOFTTV, otherwise VGA |
+| `I2S`, `HWAY` (AY-3-8910) | the sound output; with both OFF — PWM |
+| `CPU_FREQ` | the CPU clock at start, MHz; by default 252 for HDMI on RP2350, otherwise 378 |
+
+A `set(... ON)` line in `CMakeLists.txt` wins over `-D` on the command line:
+comment out those of the outputs you do not want.
 
 ### Build all release configurations
 
@@ -394,38 +397,54 @@ RP2350 variant into `bin/rp2350/Release/`:
 | `murmulator2` | VGA, HDMI | PWM, I2S |
 | `olimex-pico-pc` | HDMI | PWM |
 | `waveshare_rp2350_pizero` | HDMI | I2S |
+| `pico_computer_3` | HDMI | I2S |
 
-`./build-all.sh murmulator` builds the variants of one board.
+`./build-all.sh murmulator` builds the variants of one board. See
+[TODO](#todo) before using these scripts.
 
-## Firmware file names
+## Builds
 
-`<prefix>-gameboy-color-<video>-<sound>-<version>.uf2`, for example
-`m1p2-gameboy-color-VGA-I2S-3.2.9.uf2`:
+The files of a release:
 
-- prefix: `m1p2`, `m2p2`, `PCp2`, `z0p2` (RP2040: `m1p1`, `m2p1`, `PCp1`);
-- video: `VGA`, `HDMI`, `TV-SOFT`, `TV`, `TFT-ST7789`, `TFT-ILI9341`;
-- sound: `PWM`, `I2S`, `I2S-CS4334`, `AY-3-8910`.
+| Prefix | Board | Chip | Video | Sound |
+|---|---|---|---|---|
+| `m1p1`, `m1p2` | MURMULATOR 1.x | RP2040, RP2350 | HDMI, VGA, TV-SOFT, TFT-ST7789, TFT-ILI9341 | I2S, PWM |
+| `m2p1`, `m2p2` | MURMULATOR 2.0 | RP2040, RP2350 | HDMI, VGA, TFT-ST7789, TFT-ILI9341 | I2S, PWM |
+| `PCp1`, `PCp2` | Olimex RP2040-PICO-PC | RP2040, RP2350 | HDMI | PWM |
+| `z0p2` | Waveshare RP2350-PiZero | RP2350B | HDMI | I2S, PWM |
+| `PC3p2` | Pico Computer 3 | RP2350B | HDMI | I2S |
+
+The AY-3-8910 sound of MURMULATOR 1.x (`-DHWAY=ON`) is built from the source.
+
+The names: `<prefix>-gameboy-color-<video>-<clock>-<sound>-<version>.uf2`, for
+example `m1p2-gameboy-color-VGA-378-I2S-3.4.6.uf2`:
+
+- `p1` at the end of the prefix is RP2040, `p2` is RP2350;
+- the clock is the CPU clock at start, MHz: 252 for HDMI on RP2350, otherwise
+  378. The TFT names have none: they start at 378 MHz. Any firmware runs at any
+  clock of the [Clocks](#clocks) screen, which are saved on the SD card;
+- `I2S` is for an I2S DAC (TDA1387 and the like), `PWM` needs none.
 
 ## Installing firmware
 
 Hold BOOTSEL, connect the Pico to a computer and copy the `.uf2` file to the
 `RP2350` drive, or start it from a firmware manager (pico-launcher, MOS2).
-The CPU runs at the clock in the file name (252, 378 or 504 MHz), the flash
-at most at 66 MHz (RP2040: CPU clock / 4); **Clocks** in the menu changes them (see
+The CPU starts at the clock in the file name (TFT: 378 MHz), the flash at most
+at 66 MHz (RP2040: CPU clock / 4); **Clocks** in the menu changes them (see
 [Clocks](#clocks)).
 
 ## Default hardware pin assignments
 
-| | MURMULATOR 1.x | MURMULATOR 2.0 | Olimex PICO-PC | RP2350-PiZero |
-|---|---|---|---|---|
-| VGA / HDMI | GP6..13 | GP12..19 | GP12..19 | GP32..39 |
-| SD card (SCK, MOSI, MISO, CS) | 2, 3, 4, 5 | 6, 7, 4, 5 | 6, 7, 4, 22 | 30, 31, 40, 43 |
-| PS/2 keyboard | GP0, GP1 | GP2, GP3 | GP0, GP1 | GP2, GP3 |
-| NES gamepad (CLK, LAT, DATA) | 14, 15, 16 | 20, 21, 26 | 5, 9, 20 | 4, 5, 7 |
-| PWM sound | GP26, GP27 | GP10, GP11 | GP28 (left), GP27 (right) — jack | — |
-| I2S (DATA, BCK, LRCK) | 26, 27, 28 | 9, 10, 11 | — | 10, 11, 12 |
-| QSPI PSRAM CS (RP2350A / B) | GP19 / GP47 | GP8 / GP47 | GP8 / GP47 | GP8 / GP47 |
-| AY-3-8910 (latch, clock, data; AY clock) | 26, 27, 28; GP21 | — | — | — |
+| | MURMULATOR 1.x | MURMULATOR 2.0 | Olimex PICO-PC | RP2350-PiZero | Pico Computer 3 |
+|---|---|---|---|---|---|
+| VGA / HDMI / TFT | GP6..13 | GP12..19 | GP12..19 (HDMI) | GP32..39 (HDMI) | GP12..19 (HDMI) |
+| SD card (SCK, MOSI, MISO, CS) | 2, 3, 4, 5 | 6, 7, 4, 5 | 6, 7, 4, 22 | 30, 31, 40, 43 | 30, 31, 28, 33; from version 3.4: 28, 29, 30, 33 |
+| PS/2 keyboard | GP0, GP1 | GP2, GP3 | GP0, GP1 | GP2, GP3 | GP2, GP3 |
+| NES gamepad (CLK, LAT, DATA) | 14, 15, 16 | 20, 21, 26 | 5, 9, 20 | 4, 5, 7 | 4, 5, 6 |
+| PWM sound | GP26, GP27 | GP10, GP11 | GP28 (left), GP27 (right) — jack | GP10, GP11 | — |
+| I2S (DATA, BCK, LRCK) | 26, 27, 28 | 9, 10, 11 | — | 10, 11, 12 | 22, 10, 11 |
+| QSPI PSRAM CS (RP2350A / B) | GP19 / GP47 | GP8 / GP47 | GP8 / GP47 | GP8 / GP47 | GP47 |
+| AY-3-8910 (latch, clock, data; AY clock) | 26, 27, 28; GP21 | — | — | — | — |
 
 The pins are defined in `boards/*.h`.
 
@@ -441,6 +460,33 @@ src/             the emulator (main.cpp), USB keyboard, PSRAM, HW AY, clocks
 sd-card/GB/      ready backplanes
 tools/           make_gbbp.py — backplanes from pictures
 ```
+
+## TODO
+
+Not in the releases until fixed:
+
+- [ ] **TV** (`-DTV=ON`, an external RGB to composite encoder), MURMULATOR 1.x:
+  it builds, but under the 144 lines of the game the driver shows whatever
+  follows the frame in the RAM. `drivers/tv/tv.c:496` takes the line `y` of the
+  frame for all 240 lines of the screen, the vertical shift is not implemented.
+- [ ] **TV and TV-SOFT on MURMULATOR 2.0**: they build, but `TV_BASE_PIN` is 6
+  (`drivers/tv/tv.h:8`, `drivers/tv-software/tv-software.h:9` and the same files
+  of pico-launcher), and on this board GP6..11 are the SD card, the PSRAM and
+  the sound; the video is on GP12..19.
+
+In the releases, with limits:
+
+- [ ] **TFT**: the picture is 2x and shows 120 lines of 144, 12 are cut at the
+  top and 12 at the bottom (`drivers/st7789/st7789.c:265`); the Demo title and
+  timer are in the cut lines (`src/main.cpp:756`).
+
+Build scripts:
+
+- [ ] `build-all.sh` and `build-all-rp2350.bat` do not set `PICO_PLATFORM`, so
+  the boards except Pico Computer 3 come out for RP2040 (`CMakeLists.txt:17`),
+  and `set(SOFTTV ON)` (`CMakeLists.txt:68`) turns their VGA variants into
+  TV-SOFT. Until then: `cmake -DPICO_PLATFORM=rp2350`, with that line commented
+  out.
 
 ## Release notes
 

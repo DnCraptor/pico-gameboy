@@ -1,15 +1,71 @@
-# Unreleased
+# v3.4.6
+- new board: Pico Computer 3 (PC3p2), HDMI and I2S; one firmware for both SD card wirings (before version 3.4 and from it)
 - The launcher is no longer written to the top flash when the emulator starts: it stays inside the firmware and is copied there only to flash another `.uf2` chosen in the browser (as pico-nes; pico-launcher ce9395a)
 - The top flash is checked first: Murmulator OS / MOS2 is kept, unknown data is overwritten only after a "Yes"
 - "Return to launcher" only when a launcher started the firmware (a `/.firmware` left on the card is ignored after flashing by BOOTSEL)
-- new board: Pico Computer 3 (PC3p2), HDMI and I2S; one firmware for both SD card wirings (before version 3.4 and from it)
-- Clocks screen instead of Overclocking: the CPU clock, the core voltage (RP2350: Auto or 1.30..1.80 V, as murm386), the flash (RP2350: a limit in MHz, RP2040: the divider) and the PSRAM clock limit, with the clocks and the voltage really in use
+- the CPU clock in the file name is the one the firmware starts with: 252 MHz for HDMI on RP2350, 378 MHz for the rest (before, VGA and TV-SOFT files named 252 or 504 started at 378 MHz too)
+- RP2040: the TFT (ST7789, ILI9341) builds link again
+
+# v3.4.5
+- RP2040: the firmware carries the launcher too, as on RP2350, and can flash a `.uf2` chosen in the browser
+- LAUNCHER_FOLLOW_MAIN (ON): configure takes the current pico-launcher `main`; OFF builds the recorded revision
+
+# v3.4.4
+- USB gamepads: XInput, DualShock 4 / DualSense, HID pads
+- Murmulator I2C joysticks on the NES connector: Wii, PCF8574 / PCF8575 and MCP23017 button boards, NES and SEGA pads
+- Clocks: SELECT / Esc / Backspace leave the screen too
+
+# v3.4.3
+- the built-in LED is on only while the SD card is accessed or the flash is erased or programmed
+
+# v3.4.2
+- Start / Play recording game in the menu opened from the browser: the ROM under the cursor, as R / P
+
+# v3.4.1
+- gamepad: START+DOWN quick save, START+UP quick load
+- menu: a new order, Start / Play recording game, Unlink all sticky game palettes
+- F6: random palettes on the fly, nothing is saved; F7: random palettes as Palette: CUSTOM, saved for this game
+- a palette linked to a game no longer stays for the next one
+- RP2350: a flash limit above the boot clock is applied
+
+# v3.4.0
+- the file browser, the SD card, the keyboard and the gamepads come from pico-launcher (the `launcher` submodule): view / edit / delete files, help on F1
+- RP2350: a `.uf2` chosen in the browser is flashed and started
+- HDMI: the picture no longer depends on the flash cache (fonts and text colours in RAM)
+
+# v3.3.8
+- RP2350: the flash is switched to quad mode by its status registers at start, its read mode is the one found by the bootrom (from pico-386)
+
+# v3.3.7
+- RP2350: the flash sampling point (RXDELAY) follows the divider
+
+# v3.3.5, v3.3.6
+- MURMULATOR 2.0 with RP2350: a safe flash setup at start for overclocked modes
+
+# v3.3.4
+- SELECT in the browser: an interrupted or lost cartridge is not started; with PSRAM an older cartridge in flash is not started instead of the last game after power loss
+
+# v3.3.3
+- Clocks: the core voltage (RP2350: Auto or 1.30..1.80 V, as murm386), the flash as a limit in MHz on RP2350 and as the divider on RP2040
+- Ctrl+Home (no picture) or SELECT held at power-on (a hang) restarts with the firmware's clocks and saves them; the clocks go to config.ini on leaving the Clocks screen after a successful apply
+
+# v3.3.2
+- Clocks screen instead of Overclocking: the CPU, flash and PSRAM clocks, with the ones really in use
 - clocks applied while running: the video, sound, NES pad, PS/2 keyboard, SD card and HW AY clocks follow the CPU clock (before, overclocking from the menu moved the video clock and the monitor lost the picture)
-- clocks saved in config.ini on leaving the Clocks screen after a successful apply (cpu_freq, flash_freq / flash_div, psram_freq, voltage); Ctrl+Home (no picture) or SELECT held at power-on (a hang) restarts with the firmware's clocks and saves them
+- clocks saved in config.ini (cpu_freq, flash_freq / flash_div, psram_freq, voltage)
 - RP2350: the flash starts at most at 66 MHz (before: CPU clock / 2..4, 126..144 MHz); RP2040: divider 4, as before
 - every CPU step in every firmware (252 MHz firmwares jumped to 396, 504 MHz ones had only 528)
 - 432 MHz instead of 433, which the PLL cannot make (RP2040 panicked on it)
 - RP2040: the flash divider survives writing a cartridge to flash (boot2 set its own)
+
+# v3.3.1
+- Demo mode plays only the directory open in the browser (before, `/GB` when it had no cartridges) and sees more files than the browser shows; a message when there is nothing to play
+
+# v3.3.0
+- Game Genie: codes from a `.cht` file beside the cartridge or typed in the menu
+- four built-in skins for the backplane: Green, Purple, Green/White, Green/White 3x
+- Return to launcher in the menu
+- fixes for Zoids, Road Rash and Prehistorik Man; sprite priority; the ROM title
 
 # v3.2.9
 - F10 cycles game -> ROM browser -> settings -> game (without a game: browser -> settings -> browser)
@@ -65,6 +121,22 @@
 - Ctrl+Alt+Del: PSRAM released, clock and voltage lowered before the reset
 - TV-SOFT: PAL/NTSC as a whole timing set, square pixels, text width by TV system
 - the version is set once in CMakeLists.txt and goes into the file name
+
+# v3.0.4
+- the core voltage 1.6 V instead of 1.4 V
+- bug fixes
+
+# v3.0.3
+- MURMULATOR 2.0 support
+- the volume adjusted, no overloads
+
+# v3.0.2
+- PWM builds fixed
+- more keys, another keyboard mapping; Swap A <-> B
+- palettes: corrected, with names, AUTO by default
+- the options are saved
+- Ctrl+Alt+Del resets the board
+- Ctrl+F1..F8 save, Alt+F1..F8 load the game state
 
 # v3.0.1
 - Software TV composite output instead of hardware ntsc/pal encoder

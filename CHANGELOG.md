@@ -1,3 +1,6 @@
+# v3.4.7
+- The order to copy the launcher and the message of its failure take no room on the core 0 stack under the file browser any more: they were inlined into `main()` and `filebrowser()` and stayed in their frames (pico-wonderswan overflowed its stack this way). The firmware is otherwise that of v3.4.6
+
 # v3.4.6
 - new board: Pico Computer 3 (PC3p2), HDMI and I2S; one firmware for both SD card wirings (before version 3.4 and from it)
 - The launcher is no longer written to the top flash when the emulator starts: it stays inside the firmware and is copied there only to flash another `.uf2` chosen in the browser (as pico-nes; pico-launcher ce9395a)

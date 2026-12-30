@@ -10,7 +10,7 @@ retro-computer hardware. It is based on the
 [minigb_apu](https://github.com/baines/MiniGBS) sound emulation; the original
 port is [xrip/pico-gameboy](https://github.com/xrip/pico-gameboy).
 
-Current version: **3.4.6**
+Current version: **3.4.7**
 
 ## Supported boards
 

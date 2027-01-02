@@ -32,6 +32,9 @@
 // HDMI 8 pins starts from pin:
 #define HDMI_BASE_PIN 12
 
+// TV 8 pins starts from pin:
+#define TV_BASE_PIN 12
+
 // TFT
 #define TFT_CS_PIN 12
 #define TFT_RST_PIN 14

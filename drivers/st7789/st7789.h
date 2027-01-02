@@ -58,4 +58,12 @@ inline static void graphics_set_bgcolor(uint32_t color888) {
 inline static void graphics_set_flashmode(bool flash_line, bool flash_frame) {
     // dummy
 }
+
+/* The game on the 320x240 display:
+ * FIT - all 144 lines at 5/3, 266x240, the aspect kept;
+ * 2X  - whole pixels, TFT_2X_CUT lines are cut at the top and at the bottom */
+#define TFT_SCREEN_FIT 0
+#define TFT_SCREEN_2X 1
+#define TFT_2X_CUT 12
+void graphics_set_screen(uint8_t screen);
 void refresh_lcd();

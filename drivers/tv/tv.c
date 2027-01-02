@@ -493,9 +493,14 @@ static void __scratch_x("tv_main_loop") main_video_loopTV() {
                     default:
                     case GRAPHICSMODE_DEFAULT: {
                         //для 8-битного буфера
-                        uint8_t* input_buffer8 = input_buffer + y * graphics_buffer.width;
+                        const int row = y - graphics_buffer.shift_y;
+                        if (row < 0 || row >= (int)graphics_buffer.height) {
+                            // above and below the game: black, as at its sides
+                            fast_memset(output_buffer, 200, graphics_buffer.width + 2 * graphics_buffer.shift_x);
+                            break;
+                        }
+                        uint8_t* input_buffer8 = input_buffer + row * graphics_buffer.width;
                         if (input_buffer != NULL) {
-                            // TODO: shift_y, background_color
                             fast_memset(output_buffer, 200, graphics_buffer.shift_x);
                             output_buffer += graphics_buffer.shift_x;
 

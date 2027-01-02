@@ -49,6 +49,8 @@
   "files": [
     { "match": "*-gameboy-color-*", "variant": "" },
     { "match": "PC3p2-*", "boards": ["TW"] },
+    { "match": "*-TV-*", "video": "TV (RGB)" },
+    { "match": "*-TV-SOFT-*", "video": "Composite" },
     { "match": "*-TFT-ST7789-*", "video": "TFT ST7789" },
     { "match": "*-TFT-ILI9341-*", "video": "TFT ILI9341" }
   ]

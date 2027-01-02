@@ -108,9 +108,9 @@ static bool launcher_install_failed; // reported by the browser
 #if PICO_RP2040
 /* RP2040 has no ROM boot record: direct is this image's own SDK BOOT2 in
    sector zero (an installed Resident's BOOT2 vectors to 0x10FC0100). */
-static bool gb_direct_boot() {
+static bool gb_direct_boot(const uint8_t *low = (const uint8_t *)XIP_BASE) {
     return ch_direct_boot_matches_p1((uintptr_t)&__flash_binary_start, (uintptr_t)__vectors,
-        (const uint8_t *)XIP_BASE, (uintptr_t)__ch_resident_bundle_start__,
+        low, (uintptr_t)__ch_resident_bundle_start__,
         (uintptr_t)&ch_application_menu_entry);
 }
 #else
@@ -124,11 +124,11 @@ static void gb_capture_boot_info() {
 }
 PICO_RUNTIME_INIT_FUNC_RUNTIME(gb_capture_boot_info, "00040");
 
-static bool gb_direct_boot() {
+static bool gb_direct_boot(const uint8_t *low = (const uint8_t *)__vectors) {
     return ch_direct_boot_matches(launcher_boot_info_valid, launcher_boot_info.boot_type,
         launcher_boot_info.partition, launcher_boot_info.tbyb_and_update_info,
         launcher_boot_info.reboot_params[0], (uintptr_t)&__flash_binary_start,
-        (uintptr_t)__vectors, (const uint8_t *)__vectors,
+        (uintptr_t)__vectors, low,
         (uintptr_t)__ch_resident_bundle_start__, (uintptr_t)&ch_application_menu_entry);
 }
 #endif
@@ -302,7 +302,7 @@ static volatile uint8_t gb_debug_phase = 0;
  * underlying a still-running GB context.  Never resume it via F10. */
 static bool rom_image_damaged = false;
 
-uint8_t SCREEN[LCD_HEIGHT][LCD_WIDTH];
+alignas(4) uint8_t SCREEN[LCD_HEIGHT][LCD_WIDTH]; // its tail: a flash sector buffer, in words
 
 /* AUDIO_SAMPLES stereo 16-bit frames: AUDIO_BUFFER_SIZE_BYTES bytes. */
 uint16_t stream[AUDIO_BUFFER_SIZE_BYTES / sizeof(uint16_t)];
@@ -377,6 +377,10 @@ static constexpr uint16_t demo_seconds[] = {15, 30, 45, 60, 120, 180, 300, 600};
 static constexpr uint8_t PALETTE16_CUSTOM = GB_PALETTES16_COUNT + 1;
 /* 0: 4-shade palette; 1..16: worksheet presets; 17: imported CUSTOM. */
 static uint8_t palette16_select = 0;
+/* F1..F3, F6: the palettes (a bit each) that show random colours on the fly.
+ * The selectors and 16 shades are not touched, so nothing of it gets into the
+ * settings; the next update_palette() ends it, F8 links it to the game. */
+static uint8_t palette_fly = 0;
 static uint8_t palette16_global = 0;
 
 struct input_bits_t {
@@ -518,8 +522,8 @@ __not_in_flash_func(gb_keyboard_report)(hid_keyboard_report_t const* report, hid
         fxPressedV = fxPressed;
     }
     else {
-        /* F1..F3 regenerate BG / OBJ0 / OBJ1 separately; F6 regenerates all
-         * three, F7 regenerates and links them to the ROM, F8 links the
+        /* F1..F3 regenerate BG / OBJ0 / OBJ1 separately, F6 all three, on the
+         * fly; F7 regenerates and links them to the ROM, F8 links the
          * currently displayed colours, F9 resets AUTO, F12 opens the editor. */
         static const uint8_t layer_keys[LAYER_COUNT] = { HID_KEY_F1, HID_KEY_F2, HID_KEY_F3 };
         for (uint8_t layer = 0; layer < LAYER_COUNT; layer++)
@@ -681,6 +685,20 @@ static void blend_slots_init() {
             slot_base[blend_slot[a][b]] = b;
 }
 
+/* HDMI / VGA / TV-SOFT: picture size (enum graphics_scale_t), by default as
+ * the drivers showed it before: HDMI and TV 2x, VGA 3x;
+ * TFT: TFT_SCREEN_FIT / TFT_SCREEN_2X */
+#if VGA
+static uint8_t screen_scale = 1;
+#else
+static uint8_t screen_scale = 0;
+#endif
+#if TFT
+static constexpr uint8_t SCREEN_SCALE_MAX = TFT_SCREEN_2X;
+#else
+static constexpr uint8_t SCREEN_SCALE_MAX = GRAPHICS_SCALE_STRETCH;
+#endif
+
 #if VGA || HDMI || SOFTTV
 /* Watara-style OSD: the scanout driver owns the bottom 12 screen lines.
  * A double-buffered string can be updated from core 0 during gameplay. */
@@ -752,13 +770,18 @@ static void demo_draw_title_overlay() {
 #else
 /* TFT/legacy output has no scanout OSD: retain the original LCD fallback. */
 static void demo_overlay_line(const unsigned y, uint8_t* line) {
-    if (!demo_active || y < LCD_HEIGHT - 8) return;
+#if TFT // at 2x the display cuts the last lines
+    const unsigned top = LCD_HEIGHT - 8 - (screen_scale == TFT_SCREEN_2X ? TFT_2X_CUT : 0);
+#else
+    const unsigned top = LCD_HEIGHT - 8;
+#endif
+    if (!demo_active || y < top || y >= top + 8) return;
     const uint64_t elapsed = time_us_64() - demo_game_started_at;
     const bool show_title = demo_name && demo_current_name[0] && elapsed < 10000000ull;
     const bool show_timer = demo_timer_osd != 0;
     if (!show_title && !show_timer) return;
     static char label[27];
-    if (y == LCD_HEIGHT - 8) {
+    if (y == top) {
         const uint8_t duration = demo_duration < count_of(demo_seconds) ? demo_duration : 0;
         const uint64_t length = (uint64_t)demo_seconds[duration] * 1000000ull;
         const unsigned left = (unsigned)((elapsed < length ? (length - elapsed + 999999ull) : 0) / 1000000ull);
@@ -778,7 +801,7 @@ static void demo_overlay_line(const unsigned y, uint8_t* line) {
         }
     }
     memset(line, 193, LCD_WIDTH);
-    const unsigned font_row = y - (LCD_HEIGHT - 8);
+    const unsigned font_row = y - top;
     for (unsigned x = 0; label[x] && x < LCD_WIDTH / 6; x++) {
         const uint8_t bits = font_6x8[(uint8_t)label[x] * 8u + font_row];
         for (unsigned b = 0; b < 6; b++)
@@ -1516,6 +1539,59 @@ static void __noinline firmware_order_failed() {
 }
 #endif
 
+#if CH_EMBEDDED_RESIDENT
+/* This firmware was started by another loader (an older pico-launcher,
+   Kickstart), which has put its own start into the first sector of the flash.
+   This is that sector as it is in our .uf2 (as pico-nes): RP2040: with our own
+   BOOT2 (src/gb_boot2.S), as not every loader keeps the original; RP2350: with
+   our reset vector, from the copy that the loader keeps to start us.
+   false: not such a start, leave it alone. */
+#if PICO_RP2040
+extern "C" const uint8_t gb_boot2[CH_BUNDLE_P1_BOOT2_SIZE - 4u];
+#endif
+static bool gb_own_first_sector(uint32_t *sector) {
+    auto *const bytes = (uint8_t *)sector;
+    const auto *low = (const uint8_t *)XIP_BASE;
+    memcpy(bytes, low, CH_BUNDLE_SECTOR_SIZE);
+#if PICO_RP2040
+    memcpy(bytes, gb_boot2, sizeof gb_boot2);
+    sector[sizeof gb_boot2 / 4u] = ch_bundle_boot2_crc(bytes);
+#else
+    const auto *kept = (const uint8_t *)(XIP_BASE + CH_HIGH_ZERO_OFFSET);
+    if (ch_bundle_le32(kept + CH_BUNDLE_SECTOR_SIZE - 4u) != CH_INSTALL_ARCHIVE_MAGIC ||
+        memcmp(low, kept, 4u) || memcmp(low + 8u, kept + 8u, CH_BUNDLE_SECTOR_SIZE - 12u))
+        return false;
+    sector[1] = ch_bundle_le32(kept + 4u);
+#endif
+    return gb_direct_boot(bytes);
+}
+
+/* Write it and reset: Game Boy starts by itself, and the install order goes on
+   as after BOOTSEL.  From RAM, core 1 stopped, never returns: a first sector
+   that cannot be written leaves only BOOTSEL. */
+static void __no_inline_not_in_flash_func(gb_take_boot)(const uint32_t *sector, const uint32_t direct_div) {
+#if PICO_RP2040
+    const auto recovery = (rom_reset_usb_boot_fn)rom_func_lookup_inline(ROM_FUNC_RESET_USB_BOOT);
+#else
+    const auto recovery = (rom_reboot_fn)rom_func_lookup_inline(ROM_FUNC_REBOOT);
+#endif
+    save_and_disable_interrupts();
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        flash_write_sector(0, (const uint8_t *)sector, direct_div);
+        const volatile uint32_t *written = (const volatile uint32_t *)XIP_BASE;
+        uint32_t i = 0;
+        while (i < CH_BUNDLE_SECTOR_SIZE / 4u && written[i] == sector[i]) ++i;
+        if (i == CH_BUNDLE_SECTOR_SIZE / 4u) gb_safe_reset();
+    }
+#if PICO_RP2040
+    recovery(0, 0);
+#else
+    recovery(REBOOT2_FLAG_REBOOT_TYPE_BOOTSEL | REBOOT2_FLAG_NO_RETURN_ON_SUCCESS, 10, 0, 0);
+#endif
+    while (true) tight_loop_contents();
+}
+#endif
+
 /* Another firmware is flashed by the launcher's Resident from the top of the
    flash: the one that started this firmware, or the copy embedded in this
    image (copied there on demand, as pico-nes). */
@@ -1523,15 +1599,25 @@ static bool gb_browser_firmware(void *, const char *path) {
     const uint32_t image_start = (uint32_t)(uintptr_t)&__flash_binary_start;
     const bool resident = ch_launcher_owner_valid(launcher_owner, image_start);
     uint32_t command = CH_HANDOFF_FLASH, hash;
+#if CH_EMBEDDED_RESIDENT
+    uint32_t *own_sector = nullptr; // set: another loader is to be replaced
+#endif
     if (!resident) {
         const ch_high_kind_t high = ch_high_identify_flash();
 #if CH_EMBEDDED_RESIDENT
         const bool direct = gb_direct_boot();
-        if (high == CH_HIGH_MOS)
+        // An OS that starts and flashes the firmwares itself: it gets the .uf2
+        const bool os_flashes = high == CH_HIGH_MOS && !direct &&
+            ch_high_word((const uint8_t *)XIP_BASE + CH_HIGH_OFFSET + CH_HIGH_MOS_OWNER_OFFSET) ==
+                CH_HIGH_MOS_OWNER_MAGIC;
+        if (high == CH_HIGH_MOS && !os_flashes)
             return firmware_message("Murmulator OS is in the top flash",
                                     direct ? "Kept. Flash this UF2 by BOOTSEL"
                                            : "Hard Reset, then run the UF2 there");
-        if (!direct) {
+        /* the tail of SCREEN, behind the text mode (as filebrowser_loadfile()) */
+        if (!direct && !os_flashes)
+            own_sector = (uint32_t *)(&SCREEN[0][0] + sizeof SCREEN - CH_BUNDLE_SECTOR_SIZE);
+        if (own_sector && !gb_own_first_sector(own_sector)) {
             char detail[36];
 #if PICO_RP2040
             // the BOOT2 in sector zero: valid CRC, vectoring to another owner
@@ -1545,8 +1631,14 @@ static bool gb_browser_firmware(void *, const char *path) {
 #endif
             return firmware_message("Started by another loader", detail);
         }
-        command = CH_HANDOFF_INSTALL;
-        if (high == CH_HIGH_UNKNOWN) {
+        if (!os_flashes) command = CH_HANDOFF_INSTALL;
+        if (own_sector) {
+            if (!ch_browser_confirm("Started by another loader",
+                                    "Replace it by the built-in launcher?",
+                                    "Enter/START = Yes  Esc/SELECT = No"))
+                return false;
+            if (high == CH_HIGH_UNKNOWN) command = CH_HANDOFF_INSTALL_OVER; // the loader itself
+        } else if (high == CH_HIGH_UNKNOWN) {
             if (!ch_browser_confirm("Unknown data in the top flash",
                                     "Overwrite it with the launcher?",
                                     "Enter/START = Yes  Esc/SELECT = No"))
@@ -1566,15 +1658,24 @@ static bool gb_browser_firmware(void *, const char *path) {
     if (!(resident ? ch_launcher_prepare_flash(launcher_owner, image_start, path, &hash)
                    : ch_launcher_write_request(path, &hash)))
         return firmware_message("Cannot prepare UF2 request", "No flash changes made");
-    if (!resident)
+    const bool copying = command != CH_HANDOFF_FLASH;
+    if (copying)
         ui_message_box("Firmware", "Copying the launcher...", "The screen goes dark meanwhile",
                        38, 15, 1);
     if (!ch_services_sd_unmount()) {
         f_unlink(CH_HANDOFF_REQUEST_FILE);
         return firmware_message("Cannot unmount SD", "No flash changes made");
     }
-    if (!resident) sleep_ms(1000); // the message above
+    if (copying) sleep_ms(1000); // the message above
     ch_handoff_set(command, hash);
+#if CH_EMBEDDED_RESIDENT
+    if (own_sector) {
+        uint32_t direct_div = (clock_get_hz(clk_sys) + 12499999u) / 12500000u; // as filebrowser_loadfile()
+        if (direct_div > 255u) direct_div = 0; // 0 = 256
+        multicore_lockout_start_blocking();
+        gb_take_boot(own_sector, direct_div);
+    }
+#endif
     gb_safe_reset();
     return false; // reset never returns
 }
@@ -2199,13 +2300,6 @@ static uint8_t gray_level = 1;
 #if HDMI
 static uint8_t gray_lines_menu = 0; // OFF / ON
 #endif
-/* HDMI / VGA / TV-SOFT: picture size (enum graphics_scale_t), by default as
- * the drivers showed it before: HDMI and TV 2x, VGA 3x */
-#if VGA
-static uint8_t screen_scale = 1;
-#else
-static uint8_t screen_scale = 0;
-#endif
 /* HDMI / VGA / TV-SOFT on RP2350: the Game Boy Color picture around the game
  * in 2x and 3x (the cells take 75 KB of RAM - no room on RP2040) */
 #if (VGA || HDMI || SOFTTV) && PICO_RP2350
@@ -2348,6 +2442,8 @@ static void apply_video_settings() {
 #endif
 #if VGA || HDMI || SOFTTV
     graphics_set_scale((enum graphics_scale_t)screen_scale);
+#elif TFT
+    graphics_set_screen(screen_scale);
 #endif
 #if VGA || HDMI
     graphics_set_gray_lines(gray_lines, gray_level);
@@ -2430,7 +2526,7 @@ static void palette_apply() {
  * The standard palette_apply() remains intact for all existing presets.
  */
 static void palette16_apply() {
-    if (gb.cgb.cgbMode || palette16_select == 0 || palette16_select > PALETTE16_CUSTOM)
+    if (gb.cgb.cgbMode || palette_fly || palette16_select == 0 || palette16_select > PALETTE16_CUSTOM)
         return;
 #if HDMI
     graphics_set_hmix(nullptr, nullptr); // the slots 12..143 are transitions here, not mixes
@@ -2505,6 +2601,7 @@ static void randomize_random_layers() {
 
 /* the colours of every palette by its selector */
 static void update_palette() {
+    palette_fly = 0;
     bool gbc_palette_ready = false;
     uint8_t gbc_palette_of = 0xff;
     for (unsigned layer = 0; layer < LAYER_COUNT; layer++) {
@@ -2538,6 +2635,26 @@ static void update_palette() {
     }
     palette_apply();
     palette16_apply();
+}
+
+/* F1..F3, F6: new random colours on the fly (see palette_fly) */
+static void palette_fly_randomize(const unsigned layer) {
+    randomize_layer(layer);
+    memcpy(pal_rgb[layer], random_rgb[layer], sizeof pal_rgb[layer]);
+    palette_fly |= (uint8_t)(1u << layer);
+}
+
+/* ... and they become CUSTOM colours, to be linked to the game as shown */
+static void palette_fly_keep() {
+    if (!palette_fly) return;
+    palette_split();
+    for (unsigned layer = 0; layer < LAYER_COUNT; layer++)
+        if (palette_fly & (1u << layer)) {
+            memcpy(custom_rgb[layer], pal_rgb[layer], sizeof custom_rgb[layer]);
+            palette_index[layer] = PALETTE_CUSTOM;
+        }
+    palette16_select = 0;
+    palette_fly = 0;
 }
 
 /* config.ini's palette <-> the palette in use */
@@ -2579,6 +2696,7 @@ static const char* const ini_layer_keys[LAYER_COUNT] = { "bg=", "obj0=", "obj1="
 static bool write_game_palette_ini() {
     char pathname[128];
     if (!game_palette_ini_path(pathname, sizeof pathname)) return false;
+    palette_fly_keep();
     config_mkdirs();
 
     static char data[256];
@@ -2834,7 +2952,9 @@ static bool pe_repeat(const bool level, pe_repeat_t* state) {
 /* The first edit of a colour turns its palette into Custom with the colours
  * shown, the other two palettes keep their colours (with their own selectors). */
 static void pe_ensure_custom(const unsigned layer) {
-    if (layer_selector(layer) == PALETTE_CUSTOM) return;
+    const uint8_t bit = (uint8_t)(1u << layer);
+    if (layer_selector(layer) == PALETTE_CUSTOM && !(palette_fly & bit)) return;
+    palette_fly &= (uint8_t)~bit;
     palette_split();
     memcpy(custom_rgb[layer], pal_rgb[layer], sizeof custom_rgb[layer]);
     palette_index[layer] = PALETTE_CUSTOM;
@@ -2964,27 +3084,18 @@ static bool handle_palette_hotkeys() {
     palette_shuffle_requested = palette_shuffle_requested_no_save = false;
     palette_save_requested = palette_default_requested = palette_editor_requested = false;
     if (gb.cgb.cgbMode) return false; // a Game Boy Color game has its own colours
-    /* The randomizer and normal palette editor return to the 4-shade mode.
-     * F8 alone does not: it binds the currently selected 16-shade mode. */
-    if (random_layer || shuffle || shuffle_no_save || to_default || editor)
+    /* F7, F9 and the palette editor return to the 4-shade mode.  F8 alone does
+     * not: it binds the currently selected 16-shade mode.  F1..F3 and F6 only
+     * hide it, the setting stays (palette_fly). */
+    if (shuffle || to_default || editor)
         palette16_select = 0;
 
-    if (random_layer > 0 && random_layer <= LAYER_COUNT) {
-        const unsigned layer = random_layer - 1;
-        palette_split();
-        palette_index[layer] = PALETTE_RANDOM;
-        randomize_layer(layer);
-        update_palette();
-    }
-    if (shuffle_no_save && !shuffle) {
-        /* F6: new colours on the fly; the selectors (Palette: RANDOM, BGB, ...)
-         * stay as they are - the colours last until the palette is updated */
-        for (unsigned layer = 0; layer < LAYER_COUNT; layer++) {
-            randomize_layer(layer);
-            memcpy(pal_rgb[layer], random_rgb[layer], sizeof pal_rgb[layer]);
-        }
+    /* F1..F3: one palette, F6: all three; new colours on the fly, the
+     * selectors (Palette: RANDOM, BGB, ...) stay as they are, nothing is saved */
+    if (!shuffle && (random_layer || shuffle_no_save)) {
+        for (unsigned layer = 0; layer < LAYER_COUNT; layer++)
+            if (shuffle_no_save || layer == random_layer - 1u) palette_fly_randomize(layer);
         palette_apply();
-        palette16_apply();
     }
     if (shuffle) {
         /* F7: new colours as Palette: CUSTOM, linked to the game */
@@ -3155,6 +3266,9 @@ const MenuItem menu_items[] = {
     },
 #endif
 #endif
+#if TFT
+    { "Screen:     %s", ARRAY, &screen_scale, nullptr, TFT_SCREEN_2X, { "Full height", "2x (cut)   " } },
+#endif
 #if VGA
     { "Gray lines: %s", ARRAY, &gray_lines, nullptr, 3, { "No        ", "Vertical  ", "Horizontal", "Both      " } },
 #elif HDMI
@@ -3242,7 +3356,7 @@ static void f_load_conf(void) {
                 }
                 if (valid) memcpy(custom_shades16, rgb, sizeof rgb);
             }
-            else if (!strcmp(line, "screen")) screen_scale = d <= GRAPHICS_SCALE_STRETCH ? (uint8_t)d : screen_scale;
+            else if (!strcmp(line, "screen")) screen_scale = d <= SCREEN_SCALE_MAX ? (uint8_t)d : screen_scale;
             else if (!strncmp(line, "palette", 7) || !strncmp(line, "custom", 6)) {
                 const bool custom = line[0] == 'c';
                 const unsigned layer = strtoul(line + (custom ? 6 : 7), nullptr, 10);
@@ -3265,7 +3379,7 @@ static void f_load_conf(void) {
         if (f_read(&f, &v, 1, &br) == FR_OK && br == 1 && v < PALETTE_MONO_FIRST)
             palette_all = v;
         if (f_read(&f, &v, 1, &br) == FR_OK && br == 1 && v <= 1) tv_system = v;
-        if (f_read(&f, &v, 1, &br) == FR_OK && br == 1 && v <= GRAPHICS_SCALE_STRETCH) screen_scale = v;
+        if (f_read(&f, &v, 1, &br) == FR_OK && br == 1 && v <= SCREEN_SCALE_MAX) screen_scale = v;
         f_close(&f);
     }
 #if HDMI
@@ -3707,7 +3821,7 @@ void menu() {
                     case PALETTE_EDITOR:
                         if (activate && dmg) {
                             palette16_select = 0;
-                            update_palette();
+                            palette_apply(); // not update_palette(): the colours shown are edited
                             palette_editor(true);
                             menu_frame();
                             prev_keys = input_held(); // the key that closed the editor

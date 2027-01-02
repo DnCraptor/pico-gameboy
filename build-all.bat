@@ -1,11 +1,14 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 
-rem Build every supported RP2350 configuration of pico-gameboy (Windows).
+rem Build every release file of pico-gameboy (README, "Builds") on Windows,
+rem and the AY-3-8910 ones.  The launcher inside is the recorded revision.
 rem The Pico SDK comes from PICO_SDK_PATH or the Raspberry Pi Pico VS Code
 rem extension (%USERPROFILE%\.pico-sdk), as for a normal build.
-rem Excluded: RP2040, RISC-V, m1p2launcher, TFT/ILI9341, the old TV driver.
-rem The UF2 files land in bin\rp2350\Release\.
+rem The UF2 files land in bin\rp2040\Release\ and bin\rp2350-arm-s\Release\.
+rem
+rem   build-all.bat             all variants
+rem   build-all.bat rp2350      the variants of one chip
 
 set "ROOT=%~dp0"
 set "SRC=%~dp0"
@@ -41,39 +44,67 @@ echo CMake: %CMAKE%
 echo Ninja: %NINJA%
 echo Source: %SRC%
 
+set "CHIP=%~1"
 set /a COUNT=0
-set "TOTAL=16"
+set /a TOTAL=0
 
-rem board, video outputs, sound outputs - as wired on the board
-for %%V in (VGA HDMI SOFTTV) do for %%A in (PWM I2S HWAY) do (
-    call :build_one murmulator %%V %%A || exit /b 1
+rem The first pass counts the variants, the second one builds them.
+rem chip, board, video outputs, sound outputs - as wired on the board
+for %%M in (count build) do (
+    set "MODE=%%M"
+    for %%C in (rp2040 rp2350) do (
+        for %%B in (murmulator murmulator2) do for %%V in (VGA HDMI SOFTTV TV TFT ILI9341) do for %%A in (PWM I2S) do (
+            call :variant %%C %%B %%V %%A || exit /b 1
+        )
+        call :variant %%C olimex-pico-pc HDMI PWM || exit /b 1
+    )
+    for %%V in (VGA HDMI SOFTTV) do (
+        call :variant rp2350 murmulator %%V HWAY || exit /b 1
+    )
+    for %%A in (PWM I2S) do (
+        call :variant rp2350 waveshare_rp2350_pizero HDMI %%A || exit /b 1
+    )
+    call :variant rp2350 pico_computer_3 HDMI I2S || exit /b 1
 )
-for %%V in (VGA HDMI) do for %%A in (PWM I2S) do (
-    call :build_one murmulator2 %%V %%A || exit /b 1
-)
-call :build_one olimex-pico-pc HDMI PWM || exit /b 1
-call :build_one waveshare_rp2350_pizero HDMI I2S || exit /b 1
-call :build_one pico_computer_3 HDMI I2S || exit /b 1
 
 echo.
 echo All %TOTAL% variants built.
-echo UF2 files are under bin\rp2350\%BUILD_TYPE%\.
+echo UF2 files are under bin\^<chip^>\%BUILD_TYPE%\.
 exit /b 0
+
+:variant
+if not "%CHIP%"=="" if /I not "%CHIP%"=="%~1" exit /b 0
+if "%MODE%"=="count" (
+    set /a TOTAL+=1
+    exit /b 0
+)
+call :build_one %1 %2 %3 %4
+exit /b %errorlevel%
 
 :build_one
 set /a COUNT+=1
-set "B=%~1"
-set "V=%~2"
-set "A=%~3"
-set "TAG=!B!-!V!-!A!"
+set "P=%~1"
+set "B=%~2"
+set "V=%~3"
+set "A=%~4"
+set "TAG=!P!-!B!-!V!-!A!"
 set "BDIR=%BUILD_ROOT%\!TAG!"
 
 set "VGA=OFF"
 set "HDMI=OFF"
 set "SOFTTV=OFF"
+set "TV=OFF"
+set "TFT=OFF"
+set "ILI9341=OFF"
 if /I "!V!"=="VGA" set "VGA=ON"
 if /I "!V!"=="HDMI" set "HDMI=ON"
 if /I "!V!"=="SOFTTV" set "SOFTTV=ON"
+if /I "!V!"=="TV" set "TV=ON"
+if /I "!V!"=="TFT" set "TFT=ON"
+if /I "!V!"=="ILI9341" (
+    set "TFT=ON"
+    set "ILI9341=ON"
+)
 
 set "I2S=OFF"
 set "HWAY=OFF"
@@ -86,11 +117,13 @@ echo [!COUNT!/%TOTAL%] !TAG!
 "%CMAKE%" -S "%SRC%" -B "!BDIR!" -G Ninja ^
   "-DCMAKE_MAKE_PROGRAM:FILEPATH=%NINJA%" ^
   "-DCMAKE_BUILD_TYPE=%BUILD_TYPE%" ^
+  "-DPICO_PLATFORM=!P!" ^
   "-DPICO_BOARD=!B!" ^
+  "-DLAUNCHER_FOLLOW_MAIN=OFF" ^
   "-Dm1p2launcher=OFF" ^
-  "-DTFT=OFF" ^
-  "-DILI9341=OFF" ^
-  "-DTV=OFF" ^
+  "-DTFT=!TFT!" ^
+  "-DILI9341=!ILI9341!" ^
+  "-DTV=!TV!" ^
   "-DVGA=!VGA!" ^
   "-DHDMI=!HDMI!" ^
   "-DSOFTTV=!SOFTTV!" ^

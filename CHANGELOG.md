@@ -1,3 +1,15 @@
+# v3.4.8
+- F1, F2, F3: the new random colours of one palette are on the fly, as those of F6: the Palette setting stays as it is and nothing is saved (they switched it to CUSTOM / RANDOM, and the menu saved that)
+- F6 leaves the "16 shades" setting alone too
+- F8 and "Save colors for this game" after F1, F2, F3 or F6 save the colours shown, not the Palette setting under them
+- TFT: the whole picture, all 144 lines ("Screen: Full height", the default); "2x (cut)" is the picture of the older versions. The Demo title and timer are seen in both
+- TV (`-DTV=ON`): the picture is in the middle, with black above and below it; the driver showed 96 lines of other memory under the game
+- Murmulator 2.0: TV and TV-SOFT start at GP12, as HDMI and VGA; they were at GP6, on the pins of the SD card, the PSRAM and the sound
+- pico-launcher v5 inside: the `.uf2` of another launcher (v4 or newer, for the same chip) can be chosen in the file browser. The launcher asks, then replaces itself; the installed firmware stays. Do not turn the power off meanwhile: if it fails, the launcher is gone, and the board can be flashed only from outside, by BOOTSEL
+- File browser: a `.uf2` is flashed also when Game Boy was started by another loader (an older pico-launcher, Kickstart). Game Boy asks whether to replace that loader with its own launcher, in place of the message "Started by another loader"
+- File browser: Murmulator OS that flashes the firmwares itself (0.3.7 and newer, RP2040) gets the chosen `.uf2`
+- Builds: no forced TV-SOFT in `CMakeLists.txt`, `-D` options do what they say; two video outputs at once are an error. `build-all.sh` and `build-all.bat` (was `build-all-rp2350.bat`) build every release file for both chips. `I2S_CS4334` and `m1p2launcher` are marked as obsolete
+
 # v3.4.7
 - The order to copy the launcher and the message of its failure take no room on the core 0 stack under the file browser any more: they were inlined into `main()` and `filebrowser()` and stayed in their frames (pico-wonderswan overflowed its stack this way). The firmware is otherwise that of v3.4.6
 

@@ -10,14 +10,14 @@ retro-computer hardware. It is based on the
 [minigb_apu](https://github.com/baines/MiniGBS) sound emulation; the original
 port is [xrip/pico-gameboy](https://github.com/xrip/pico-gameboy).
 
-Current version: **3.4.7**
+Current version: **3.4.8**
 
 ## Supported boards
 
 | Board | Firmware prefix | Video | Sound |
 |---|---|---|---|
-| MURMULATOR 1.x (also MURMULATOR Ultimate v2.x) | `m1p2` | VGA, HDMI, TV-SOFT, TFT | PWM, I2S (TDA1387), AY-3-8910 |
-| MURMULATOR 2.0 | `m2p2` | VGA, HDMI, TFT | PWM, I2S (TDA1387) |
+| MURMULATOR 1.x (also MURMULATOR Ultimate v2.x) | `m1p2` | VGA, HDMI, TV, TV-SOFT, TFT | PWM, I2S (TDA1387), AY-3-8910 |
+| MURMULATOR 2.0 | `m2p2` | VGA, HDMI, TV, TV-SOFT, TFT | PWM, I2S (TDA1387) |
 | Olimex RP2040-PICO-PC with a Pico 2 | `PCp2` | HDMI (DVI connector) | PWM (3.5 mm jack) |
 | Waveshare RP2350-PiZero | `z0p2` | mini-HDMI | I2S (an external PCM5102A module on GP10..12), PWM (GP10, GP11) |
 | Pico Computer 3 | `PC3p2` | HDMI | I2S (the DAC of the board) |
@@ -69,10 +69,10 @@ Emulator shortcuts in a game:
 |---|---|
 | Ctrl+F1 … Ctrl+F8 | save the game state to slot 1–8 |
 | Alt+F1 … Alt+F8 | load the game state from slot 1–8 |
-| F1, F2, F3 | a new random palette for the background, sprites 0, sprites 1 |
+| F1, F2, F3 | a new random palette for the background, sprites 0, sprites 1, on the fly: the Palette setting stays as it is, nothing is saved |
 | F6 | new random palettes for all three, on the fly: the Palette setting stays as it is, nothing is saved |
 | F7 | new random palettes as Palette: CUSTOM, saved for this game |
-| F8 | save the colours shown now for this game |
+| F8 | save the colours shown now for this game (those of F1, F2, F3 and F6 too) |
 | F9 | all palettes back to AUTO |
 | F12 | palette editor |
 | F10 | the cartridge browser; F10 there — the settings, F10 again — back to the game |
@@ -125,7 +125,7 @@ Selecting a `.gbbp` file installs it as the backplane (see below).
 | (game preset) | link / unlink the colours to this game |
 | LCD ghosting | mix every Game Boy frame with the previous one |
 | TV system, Colors | TV-SOFT: PAL / NTSC, colour or black and white |
-| Screen | 2x, 3x, Full |
+| Screen | 2x, 3x, Full; TFT: Full height, 2x (cut) |
 | Backplane | show the picture around the game in 2x and 3x |
 | Skin | Green, Purple, Green/White, Green/White 3x, or an installed custom backplane |
 | Gray lines, Gray level | the LCD grid (VGA, HDMI; 2x and 3x) |
@@ -214,7 +214,11 @@ Game Boy Color games keep their own colours.
 ## Display
 
 - **Screen**: 2x (160×144 → 320×288 pixels), 3x (480×432) or Full (the
-  whole 640×480 screen). TV-SOFT uses the same choices.
+  whole 640×480 screen). TV-SOFT uses the same choices. TV: 2x only.
+- **Screen** on a TFT display (320×240): **Full height** shows all 144 lines,
+  5/3 of their size (266×240, the aspect kept); the pixels between two pixels
+  of the game are their mean. **2x (cut)** has whole pixels, 12 lines of the
+  game are cut at the top and 12 at the bottom.
 - **Backplane**: the Game Boy Color picture around the game in 2x
   and 3x (HDMI, VGA, TV-SOFT on RP2350). **Skin** selects Green, Purple,
   Green/White or Green/White 3x. Selecting a `.gbbp` in the cartridge
@@ -230,6 +234,8 @@ Game Boy Color games keep their own colours.
   the grid of the real LCD; **Gray level** 0–3 — black, dark grey, light
   grey, white. VGA: No / Vertical / Horizontal / Both. HDMI: horizontal
   lines only (OFF / ON) — an HDMI sample is two pixels wide. Not in Full.
+- **TV** is an RGB output, for an external encoder; **TV-SOFT** is a composite
+  one made by the chip.
 - **TV-SOFT**: PAL or NTSC; **Colors: NO** sends no colour subcarrier (a
   black and white picture).
 
@@ -367,6 +373,20 @@ What is already in the top flash is found first:
 | Murmulator OS / MOS2 | it is kept; run the `.uf2` from the OS or by BOOTSEL |
 | something else | Game Boy asks; without a "Yes" nothing is written |
 
+Game Boy started by another loader (an older pico-launcher, Kickstart) asks
+whether to replace it with the launcher of this firmware. "Yes" takes the start
+of the flash back from that loader and copies the launcher as above. "No" writes
+nothing. On RP2350 that loader must have kept the original first sector, as
+pico-launcher does; otherwise Game Boy only says "Started by another loader".
+Murmulator OS is not replaced: one that flashes the firmwares itself
+(0.3.7 and newer, RP2040) gets the `.uf2`, unless Game Boy was flashed over it
+by BOOTSEL.
+
+The `.uf2` of a launcher (v4 or newer, for the same chip) replaces the launcher
+itself. It asks first; the installed firmware stays. Do not turn the power off
+meanwhile: if it fails, the launcher is gone, and the board can be flashed only
+from outside, by BOOTSEL.
+
 "Return to launcher" is offered only when a launcher started this firmware.
 
 ```sh
@@ -377,51 +397,44 @@ cmake --build build
 | Option | Meaning |
 |---|---|
 | `PICO_BOARD` | `murmulator` (default), `murmulator2`, `olimex-pico-pc`, `waveshare_rp2350_pizero`, `pico_computer_3` |
-| `PICO_PLATFORM` | `rp2040` (default) or `rp2350`; `pico_computer_3` is always `rp2350` |
-| `HDMI`, `VGA`, `SOFTTV`, `TV`, `TFT` (+ `ILI9341`) | the video output; the first one set wins in the order TFT, HDMI, TV, SOFTTV, otherwise VGA |
+| `PICO_PLATFORM` | `rp2040` (default) or `rp2350`; `waveshare_rp2350_pizero` and `pico_computer_3` are always `rp2350` |
+| `HDMI`, `VGA`, `SOFTTV`, `TV`, `TFT` (+ `ILI9341`) | the video output, one for a build; with none — VGA |
 | `I2S`, `HWAY` (AY-3-8910) | the sound output; with both OFF — PWM |
 | `CPU_FREQ` | the CPU clock at start, MHz; by default 252 for HDMI on RP2350, otherwise 378 |
 
-A `set(... ON)` line in `CMakeLists.txt` wins over `-D` on the command line:
-comment out those of the outputs you do not want.
+A `set(... ON)` line in `CMakeLists.txt` wins over `-D` on the command line;
+the one of a video output left on next to a `-D` of another is an error.
 
 ### Build all release configurations
 
-`build-all.sh` (Linux, macOS, Git Bash) and `build-all-rp2350.bat` (Windows,
-with the Pico VS Code extension's CMake and Ninja) build every supported
-RP2350 variant into `bin/rp2350/Release/`:
-
-| Board | Video | Sound |
-|---|---|---|
-| `murmulator` | VGA, HDMI, SOFTTV | PWM, I2S, HWAY |
-| `murmulator2` | VGA, HDMI | PWM, I2S |
-| `olimex-pico-pc` | HDMI | PWM |
-| `waveshare_rp2350_pizero` | HDMI | I2S |
-| `pico_computer_3` | HDMI | I2S |
-
-`./build-all.sh murmulator` builds the variants of one board. See
-[TODO](#todo) before using these scripts.
+`build-all.sh` (Linux, macOS, Git Bash) and `build-all.bat` (Windows, with the
+Pico VS Code extension's CMake and Ninja) build every file of the table in
+[Builds](#builds) and the AY-3-8910 ones into `bin/rp2040/Release/` and
+`bin/rp2350-arm-s/Release/`, with the recorded launcher revision.
+`./build-all.sh rp2350` or `build-all.bat rp2350` builds the variants of one
+chip, `./build-all.sh murmulator` those of one board.
 
 ## Builds
 
-The files of a release:
+Every line of this table with every video and sound output in it:
 
 | Prefix | Board | Chip | Video | Sound |
 |---|---|---|---|---|
-| `m1p1`, `m1p2` | MURMULATOR 1.x | RP2040, RP2350 | HDMI, VGA, TV-SOFT, TFT-ST7789, TFT-ILI9341 | I2S, PWM |
-| `m2p1`, `m2p2` | MURMULATOR 2.0 | RP2040, RP2350 | HDMI, VGA, TFT-ST7789, TFT-ILI9341 | I2S, PWM |
+| `m1p1`, `m1p2` | MURMULATOR 1.x | RP2040, RP2350 | HDMI, VGA, TV, TV-SOFT, TFT-ST7789, TFT-ILI9341 | I2S, PWM |
+| `m2p1`, `m2p2` | MURMULATOR 2.0 | RP2040, RP2350 | HDMI, VGA, TV, TV-SOFT, TFT-ST7789, TFT-ILI9341 | I2S, PWM |
 | `PCp1`, `PCp2` | Olimex RP2040-PICO-PC | RP2040, RP2350 | HDMI | PWM |
 | `z0p2` | Waveshare RP2350-PiZero | RP2350B | HDMI | I2S, PWM |
 | `PC3p2` | Pico Computer 3 | RP2350B | HDMI | I2S |
 
 The AY-3-8910 sound of MURMULATOR 1.x (`-DHWAY=ON`) is built from the source.
+Obsolete and not built any more: `I2S_CS4334` and `m1p2launcher`.
 
 The names: `<prefix>-gameboy-color-<video>-<clock>-<sound>-<version>.uf2`, for
-example `m1p2-gameboy-color-VGA-378-I2S-3.4.6.uf2`:
+example `m1p2-gameboy-color-VGA-378-I2S-3.4.8.uf2`:
 
 - `p1` at the end of the prefix is RP2040, `p2` is RP2350;
 - the clock is the CPU clock at start, MHz: 252 for HDMI on RP2350, otherwise
-  378. The TFT names have none: they start at 378 MHz. Any firmware runs at any
+  378. The TFT and TV names have none: they start at 378 MHz. Any firmware runs at any
   clock of the [Clocks](#clocks) screen, which are saved on the SD card;
 - `I2S` is for an I2S DAC (TDA1387 and the like), `PWM` needs none.
 
@@ -429,7 +442,7 @@ example `m1p2-gameboy-color-VGA-378-I2S-3.4.6.uf2`:
 
 Hold BOOTSEL, connect the Pico to a computer and copy the `.uf2` file to the
 `RP2350` drive, or start it from a firmware manager (pico-launcher, MOS2).
-The CPU starts at the clock in the file name (TFT: 378 MHz), the flash at most
+The CPU starts at the clock in the file name (TFT, TV: 378 MHz), the flash at most
 at 66 MHz (RP2040: CPU clock / 4); **Clocks** in the menu changes them (see
 [Clocks](#clocks)).
 
@@ -437,7 +450,7 @@ at 66 MHz (RP2040: CPU clock / 4); **Clocks** in the menu changes them (see
 
 | | MURMULATOR 1.x | MURMULATOR 2.0 | Olimex PICO-PC | RP2350-PiZero | Pico Computer 3 |
 |---|---|---|---|---|---|
-| VGA / HDMI / TFT | GP6..13 | GP12..19 | GP12..19 (HDMI) | GP32..39 (HDMI) | GP12..19 (HDMI) |
+| VGA / HDMI / TV / TFT | GP6..13 | GP12..19 | GP12..19 (HDMI) | GP32..39 (HDMI) | GP12..19 (HDMI) |
 | SD card (SCK, MOSI, MISO, CS) | 2, 3, 4, 5 | 6, 7, 4, 5 | 6, 7, 4, 22 | 30, 31, 40, 43 | 30, 31, 28, 33; from version 3.4: 28, 29, 30, 33 |
 | PS/2 keyboard | GP0, GP1 | GP2, GP3 | GP0, GP1 | GP2, GP3 | GP2, GP3 |
 | NES gamepad (CLK, LAT, DATA) | 14, 15, 16 | 20, 21, 26 | 5, 9, 20 | 4, 5, 7 | 4, 5, 6 |
@@ -463,30 +476,16 @@ tools/           make_gbbp.py — backplanes from pictures
 
 ## TODO
 
-Not in the releases until fixed:
+To be checked on the boards (v3.4.8). Checked already in the emulator
+[picoem](https://github.com/DnCraptor/picoem), RP2350, MURMULATOR 2.0 builds:
+the data given to the PIO for TV, TV-SOFT and TFT, and the replacement of an
+older pico-launcher.
 
-- [ ] **TV** (`-DTV=ON`, an external RGB to composite encoder), MURMULATOR 1.x:
-  it builds, but under the 144 lines of the game the driver shows whatever
-  follows the frame in the RAM. `drivers/tv/tv.c:496` takes the line `y` of the
-  frame for all 240 lines of the screen, the vertical shift is not implemented.
-- [ ] **TV and TV-SOFT on MURMULATOR 2.0**: they build, but `TV_BASE_PIN` is 6
-  (`drivers/tv/tv.h:8`, `drivers/tv-software/tv-software.h:9` and the same files
-  of pico-launcher), and on this board GP6..11 are the SD card, the PSRAM and
-  the sound; the video is on GP12..19.
-
-In the releases, with limits:
-
-- [ ] **TFT**: the picture is 2x and shows 120 lines of 144, 12 are cut at the
-  top and 12 at the bottom (`drivers/st7789/st7789.c:265`); the Demo title and
-  timer are in the cut lines (`src/main.cpp:756`).
-
-Build scripts:
-
-- [ ] `build-all.sh` and `build-all-rp2350.bat` do not set `PICO_PLATFORM`, so
-  the boards except Pico Computer 3 come out for RP2040 (`CMakeLists.txt:17`),
-  and `set(SOFTTV ON)` (`CMakeLists.txt:68`) turns their VGA variants into
-  TV-SOFT. Until then: `cmake -DPICO_PLATFORM=rp2350`, with that line commented
-  out.
+- [ ] **TV** on MURMULATOR 1.x and 2.0, with an encoder.
+- [ ] **TV-SOFT** on MURMULATOR 2.0, in the game and in the launcher.
+- [ ] **TFT** (ST7789, ILI9341): "Full height" and "2x (cut)" on a display.
+- [ ] RP2040: a `.uf2` chosen in the browser while another loader has started
+  Game Boy.
 
 ## Release notes
 

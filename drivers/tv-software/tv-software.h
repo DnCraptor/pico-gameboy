@@ -3,10 +3,13 @@
 #include "inttypes.h"
 #include "stdbool.h"
 #include "stddef.h"
+#include "pico.h" // the board file: TV_BASE_PIN
 
 #define PIO_VIDEO pio0
 
+#ifndef TV_BASE_PIN
 #define TV_BASE_PIN (6)
+#endif
 
 // Text columns depend on the active line length of the TV standard (6-pixel glyphs,
 // 3 samples per pixel): PAL ~50, NTSC ~40. TEXTMODE_COLS_MAX sizes the text buffer.

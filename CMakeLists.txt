@@ -25,6 +25,9 @@ set(PICO_BOARD "murmulator" CACHE STRING "Board type")
 if(${PICO_BOARD} MATCHES "waveshare_rp2350_pizero")
     # Waveshare RP2350-PiZero (z0p2): RP2350B, 16 MB flash, HDMI on GPIO32..39,
     # sound through an I2S module (PCM5102A) on GP10..12, USB keyboard.
+    if (PICO_PLATFORM STREQUAL "rp2040")
+        set(PICO_PLATFORM "rp2350" CACHE STRING "Chip type" FORCE)
+    endif()
     set(PICO_FLASH_SIZE_BYTES 16777216 CACHE STRING "" FORCE)
     set(HDMI ON CACHE BOOL "Enable HDMI display" FORCE)
 elseif(${PICO_BOARD} MATCHES "pico_computer_3")
@@ -42,11 +45,16 @@ include(pico_sdk_import.cmake)
 project(gameboy-color C CXX ASM)
 # one place for the version: menu footer (PICO_PROGRAM_VERSION_STRING),
 # binary info and the output file name
-set(PICO_GAMEBOY_VERSION "3.4.7")
+set(PICO_GAMEBOY_VERSION "3.4.8")
 SET(BUILD_NAME "${PROJECT_NAME}")
 
+# One video output for one build: -DHDMI=ON, VGA, TV, SOFTTV, TFT (ST7789) or
+# ILI9341; none of them is VGA. The sound: -DI2S=ON or HWAY, otherwise PWM.
+# The set(...) lines below do the same for a build from an IDE, but they are
+# stronger than -D on the command line: keep them commented out in the repository.
 option(I2S "Enable I2S sound" OFF)
 option(HWAY "Sound on hardware AY-3-8910 chips (HWAY / TurboSound, Murmulator 1.x)" OFF)
+# obsolete, not built any more: the I2S builds are for the TDA1387
 option(I2S_CS4334 "Enable I2S CS4334 sound" OFF)
 option(VGA "Enable VGA" OFF)
 option(TFT "Enable TFT display" OFF)
@@ -55,17 +63,34 @@ option(HDMI "Enable HDMI display" OFF)
 option(TV "Enable TV composite output" OFF)
 option(SOFTTV "Enable TV soft composite output" OFF)
 if( ${PICO_PLATFORM} MATCHES "rp2350" )
+# obsolete, not used any more: only the .uf2 is built
 option(m1p2launcher "Enable m1p2-launcher support" OFF)
 endif()
 
-#set(m1p2launcher ON)
+#set(m1p2launcher ON) # obsolete, see above
 #set(HWAY ON)
 #set(I2S ON)
 #set(TFT ON)
 #set(ILI9341 ON)
 #set(HDMI ON)
 #set(TV ON)
-set(SOFTTV ON)
+#set(SOFTTV ON)
+
+if (ILI9341)
+    set(TFT ON)
+endif()
+set(video_outputs)
+foreach (output HDMI VGA TV SOFTTV TFT)
+    if (${output})
+        list(APPEND video_outputs ${output})
+    endif()
+endforeach()
+list(LENGTH video_outputs video_output_count)
+if (video_output_count GREATER 1)
+    message(FATAL_ERROR "One video output for one build, not ${video_outputs}: "
+        "turn the others off (-D...=OFF) or use a new build folder")
+endif()
+
 # The CPU clock the firmware starts with (Clocks in the menu changes it);
 # the file name carries it.
 set(CPU_FREQ "" CACHE STRING "CPU clock at start, MHz (empty: 252 for HDMI on RP2350, otherwise 378)")
@@ -113,6 +138,11 @@ if( ${PICO_PLATFORM} MATCHES "rp2040" )
 	pico_define_boot_stage2(slower_boot2 ${PICO_DEFAULT_BOOT_STAGE2_FILE})
 	target_compile_definitions(slower_boot2 PRIVATE PICO_FLASH_SPI_CLKDIV=4)
 	pico_set_boot_stage2(${PROJECT_NAME} slower_boot2)
+	# its second copy, to start without another loader (src/gb_boot2.S)
+	set(gb_boot2_bin "${CMAKE_CURRENT_BINARY_DIR}/slower_boot2.bin")
+	target_sources(${PROJECT_NAME} PRIVATE src/gb_boot2.S)
+	set_source_files_properties(src/gb_boot2.S PROPERTIES
+		COMPILE_DEFINITIONS "GB_BOOT2_BIN=\"${gb_boot2_bin}\"" OBJECT_DEPENDS "${gb_boot2_bin}")
 	if ( ${PICO_BOARD} MATCHES "murmulator2")
 		SET(BUILD_NAME "m2p1-${PROJECT_NAME}")
 	elseif ( ${PICO_BOARD} MATCHES "olimex-pico-pc")

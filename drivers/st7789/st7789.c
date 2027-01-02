@@ -234,6 +234,39 @@ void st7789_dma_pixels(const uint16_t* pixels, const uint num_pixels) {
     dma_channel_hw_addr(st7789_chan)->ctrl_trig = ctrl | DMA_CH0_CTRL_TRIG_INCR_READ_BITS;
 }
 
+static volatile uint8_t tft_screen = TFT_SCREEN_FIT;
+
+void graphics_set_screen(const uint8_t screen) {
+    tft_screen = screen;
+}
+
+/* the mean of two RGB565 colours */
+static inline __attribute__((always_inline)) uint32_t mix565(const uint32_t a, const uint32_t b) {
+    return (a & b) + (((a ^ b) & 0xF7DE) >> 1);
+}
+
+/* 160x144 at 5/3: every 3 source pixels (lines) give 5 on the display,
+ * A, A+B, B, B+C, C: the pixel between two sources is their mean.
+ * 159 pixels of a line give 265, the last one is the 266th. */
+#define FIT_BORDER ((SCREEN_WIDTH - 266) / 2)
+
+static inline __attribute__((always_inline)) void fit_line(const uint8_t* a, const uint8_t* b) {
+    // b: the line to mix a with, or a itself
+#define FIT_PIXEL(x) (a == b ? palette[a[x]] : mix565(palette[a[x]], palette[b[x]]))
+    for (int i = FIT_BORDER; i--;) st7789_lcd_put_pixel(pio, sm, 0x0000);
+    for (int x = 0; x < 159; x += 3) {
+        const uint32_t p0 = FIT_PIXEL(x), p1 = FIT_PIXEL(x + 1), p2 = FIT_PIXEL(x + 2);
+        st7789_lcd_put_pixel(pio, sm, p0);
+        st7789_lcd_put_pixel(pio, sm, mix565(p0, p1));
+        st7789_lcd_put_pixel(pio, sm, p1);
+        st7789_lcd_put_pixel(pio, sm, mix565(p1, p2));
+        st7789_lcd_put_pixel(pio, sm, p2);
+    }
+    st7789_lcd_put_pixel(pio, sm, FIT_PIXEL(159));
+    for (int i = FIT_BORDER; i--;) st7789_lcd_put_pixel(pio, sm, 0x0000);
+#undef FIT_PIXEL
+}
+
 // main RAM, not SCRATCH_Y: with it there the RP2040 core0 stack did not fit
 // (as in pico-launcher; the m1p1 and m2p1 TFT builds did not link)
 void __inline __not_in_flash("refresh_lcd") refresh_lcd() {
@@ -262,10 +295,23 @@ void __inline __not_in_flash("refresh_lcd") refresh_lcd() {
             stop_pixels();
             break;
         case GRAPHICSMODE_DEFAULT: {
-            const uint8_t* bitmap = graphics_buffer + 12 * 160;
             lcd_set_window(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
-
             start_pixels();
+
+            if (tft_screen != TFT_SCREEN_2X) {
+                const uint8_t* src = graphics_buffer;
+                for (int y = 0; y < 240; y += 5, src += 3 * 160) {
+                    // one call in a loop: fit_line() is inlined
+                    for (int i = 0; i < 5; i++) {
+                        const uint8_t* const a = src + (i >> 1) * 160;
+                        fit_line(a, i & 1 ? a + 160 : a);
+                    }
+                }
+                stop_pixels();
+                break;
+            }
+
+            const uint8_t* bitmap = graphics_buffer + TFT_2X_CUT * 160;
             for (int y = 0; y < 240; y++)
                 for (int x = 0; x < 160; x++) {
                     const uint16_t color = palette[bitmap[x + y / 2 * 160]];

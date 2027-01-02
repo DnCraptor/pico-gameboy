@@ -13,7 +13,7 @@
       "summary": "A Game Boy and Game Boy Color emulator based on Peanut-GB. Put the games (.gb, .gbc) on the SD card and choose one in the browser. On boards with PSRAM a game is loaded there, on the others into flash.",
       "highlights": [
         "HDMI, VGA, a TV or a TFT display, depending on the board and the file.",
-        "Eight save slots; input recording and playback.",
+        "The saves of the games on the SD card, eight slots for save states; input recording and playback.",
         "Palettes for the black-and-white games, with an editor and a palette saved for each game.",
         "Game Genie codes for each game.",
         "The picture at 2x, 3x or full screen, with a Game Boy Color frame and an LCD grid.",
@@ -26,7 +26,7 @@
       "summary": "Эмулятор Game Boy и Game Boy Color на основе Peanut-GB. Игры (.gb, .gbc) кладутся на SD-карту и выбираются в браузере. На платах с PSRAM игра загружается туда, на остальных во флеш.",
       "highlights": [
         "HDMI, VGA, телевизор или TFT-дисплей, смотря какая плата и какой файл.",
-        "Восемь ячеек сохранения, запись и воспроизведение ввода.",
+        "Сохранения самих игр на SD-карте, восемь ячеек для состояний, запись и воспроизведение ввода.",
         "Палитры для чёрно-белых игр: есть редактор, для каждой игры можно запомнить свою.",
         "Коды Game Genie для каждой игры.",
         "Картинка 2x, 3x или на весь экран, с рамкой Game Boy Color и сеткой ЖК-экрана.",

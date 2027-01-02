@@ -16,6 +16,11 @@
 #include "pico/stdlib.h"
 #include "stdlib.h"
 #pragma GCC optimize("Ofast")
+// the switch tables would be in the flash
+#pragma GCC optimize("no-jump-tables")
+
+#define TV_DMA_IRQ (DMA_IRQ_0)
+
 uint8_t* text_buffer = NULL;
 
 /* The line callback runs on core 1 while core 0 uses the XIP cache (SD card,
@@ -218,7 +223,6 @@ static uint32_t* conv_color[2];
 //палитра сохранённая
 static uint8_t __scratch_y("buff4") paletteRGB[3][256]; //768 байт
 
-static repeating_timer_t video_timer;
 
 
 void graphics_set_modeTV(tv_out_mode_t mode) {
@@ -506,11 +510,13 @@ void graphics_set_palette(uint8_t i, uint32_t color888) {
 
 
 //основная функция заполнения буферов видеоданных
-static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) {
+/* One interrupt for every line, when the control channel has given the line to
+ * the output: the SDK timer, whose code is in the flash, is not needed. */
+static void __time_critical_func(dma_handler_TV)(void) {
+    dma_hw->ints0 = 1u << dma_chan_ctrl;
     static uint dma_inx_out = 0;
     static uint lines_buf_inx = 0;
 
-    if (dma_chan_ctrl == -1) return 1; //не определен дма канал
 
     //получаем индекс выводимой строки
     uint dma_inx = (N_LINE_BUF_DMA - 2 + ((dma_channel_hw_addr(dma_chan_ctrl)->read_addr - (uint32_t)rd_addr_DMA_CTRL) /
@@ -1230,7 +1236,6 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
                                          4)) % (N_LINE_BUF_DMA);
         // dma_inx=(N_LINE_BUF_DMA-2+((dma_channel_hw_addr(dma_chan_ctrl)->read_addr-(uint32_t)rd_addr_DMA_CTRL)/4))%(N_LINE_BUF_DMA);
     }
-    return true;
 }
 
 void graphics_set_overlay(const char* text, bool enabled) {
@@ -1367,13 +1372,10 @@ void graphics_init() {
     );
 
 
+    irq_set_exclusive_handler(TV_DMA_IRQ, dma_handler_TV);
+    dma_channel_set_irq0_enabled(dma_chan_ctrl, true);
+    irq_set_enabled(TV_DMA_IRQ, true);
     dma_start_channel_mask((1u << dma_chan_ctrl2));
-
-    int hz = 30000;
-    if (!alarm_pool_add_repeating_timer_us(alarm_pool_create(2, 16), 1000000 / hz, video_timer_callbackTV, NULL,
-                                           &video_timer)) {
-        return;
-    }
     // graphics_get_default_modeTV();
     graphics_set_modeTV(tv_out_mode);
     // FIXME сделать конфигурацию пользователем

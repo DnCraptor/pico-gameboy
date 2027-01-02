@@ -1,10 +1,20 @@
+# v3.4.9
+- The saves of the games (battery RAM) are written to the SD card: `/.config/gbc/<ROM title>-<tag>.sav`, two seconds after the game has changed its RAM, and before the menu and the file browser. They were lost at power off. Demo and the playback of a recording write none
+- A game without a save starts with empty RAM, not with that of the previous game
+- RP2350: cartridges with 64 and 128 KB of RAM; their RAM above 32 KB overwrote the memory of the emulator. On RP2040, which has no room for it, such a game is not started, and a message says so
+- MBC3 cartridges with a clock (Pokemon Gold, Silver, Crystal): the clock runs while the game runs, and is kept in a `.rtc` file beside the save. It stands still while the board is off
+- Save states of another version or build (other video, sound or board with the same chip) load: the addresses of the firmware that wrote them are not used any more
+- An invalid opcode or read in a game does not let the emulator itself run on into other code: the opcode is skipped, the read gives FF
+- MBC3: a wrong RAM bank number does not change the state of the emulator. A ROM with an unknown ROM or RAM size code in its header is refused
+- VGA: the fonts are in the RAM, the line handler does not read the flash
+- TV and TV-SOFT: a DMA interrupt for every line in place of the SDK timer; the line handler, its font, text colours and division (RP2040) are in the RAM, nothing is read from the flash
+- Input recordings of games with a clock or with more than 32 KB of RAM have version 2; older ones of games with a clock play as before, with the clock standing still
+
 # v3.4.8
 - F1, F2, F3: the new random colours of one palette are on the fly, as those of F6: the Palette setting stays as it is and nothing is saved (they switched it to CUSTOM / RANDOM, and the menu saved that)
 - F6 leaves the "16 shades" setting alone too
 - F8 and "Save colors for this game" after F1, F2, F3 or F6 save the colours shown, not the Palette setting under them
 - TFT: the whole picture, all 144 lines ("Screen: Full height", the default); "2x (cut)" is the picture of the older versions. The Demo title and timer are seen in both
-- VGA: the fonts are in the RAM, the line handler does not read the flash
-- TV and TV-SOFT: the font and the text colours are in the RAM
 - TV (`-DTV=ON`): the picture is in the middle, with black above and below it; the driver showed 96 lines of other memory under the game
 - Murmulator 2.0: TV and TV-SOFT start at GP12, as HDMI and VGA; they were at GP6, on the pins of the SD card, the PSRAM and the sound
 - pico-launcher v5 inside: the `.uf2` of another launcher (v4 or newer, for the same chip) can be chosen in the file browser. The launcher asks, then replaces itself; the installed firmware stays. Do not turn the power off meanwhile: if it fails, the launcher is gone, and the board can be flashed only from outside, by BOOTSEL

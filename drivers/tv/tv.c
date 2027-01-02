@@ -5,10 +5,16 @@
 #include "pico/stdlib.h"
 #include "hardware/clocks.h"
 #include "hardware/dma.h"
+#include "hardware/irq.h"
 #include "hardware/pio.h"
 
 #define SCREEN_WIDTH (320)
 #define SCREEN_HEIGHT (240)
+
+// the switch tables would be in the flash
+#pragma GCC optimize("no-jump-tables")
+
+#define TV_DMA_IRQ (DMA_IRQ_0)
 
 //текстовый буфер
 uint8_t* text_buffer = NULL;
@@ -127,7 +133,6 @@ static __aligned(512) __scratch_x("palette_conv") uint32_t conv_color[128];
 
 static enum graphics_mode_t graphics_mode;
 static output_format_e active_output_format;
-static repeating_timer_t video_timer;
 
 
 //программа установки начального адреса массива-конвертора
@@ -674,9 +679,11 @@ void graphics_set_offset(const int x, const int y) {
     graphics_buffer.shift_y = y;
 };
 
-static bool __not_in_flash_func(video_timer_callbackTV(repeating_timer_t *rt)) {
+/* One interrupt for every line, when the control channel has given the line to
+ * the output: the SDK timer, whose code is in the flash, is not needed. */
+static void __not_in_flash_func(dma_handler_TV)(void) {
+    dma_hw->ints0 = 1u << dma_chan_ctrl;
     main_video_loopTV();
-    return true;
 }
 
 
@@ -869,13 +876,10 @@ void tv_init(const output_format_e output_format) {
     );
 
 
+    irq_set_exclusive_handler(TV_DMA_IRQ, dma_handler_TV);
+    dma_channel_set_irq0_enabled(dma_chan_ctrl, true);
+    irq_set_enabled(TV_DMA_IRQ, true);
     dma_start_channel_mask(1u << dma_chan_ctrl);
-
-    int hz = 50000;
-
-    if (!alarm_pool_add_repeating_timer_us(alarm_pool_create(2, 16),1000000 / hz, video_timer_callbackTV, NULL, &video_timer)) {
-        return;
-    }
 };
 
 

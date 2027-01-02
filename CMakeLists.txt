@@ -45,7 +45,7 @@ include(pico_sdk_import.cmake)
 project(gameboy-color C CXX ASM)
 # one place for the version: menu footer (PICO_PROGRAM_VERSION_STRING),
 # binary info and the output file name
-set(PICO_GAMEBOY_VERSION "3.4.8")
+set(PICO_GAMEBOY_VERSION "3.4.9")
 SET(BUILD_NAME "${PROJECT_NAME}")
 
 # One video output for one build: -DHDMI=ON, VGA, TV, SOFTTV, TFT (ST7789) or

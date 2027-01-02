@@ -8,3 +8,5 @@ target_include_directories(tv-software INTERFACE
         ${CMAKE_CURRENT_LIST_DIR}
 )
 
+# RP2040: the line handler divides; the SDK division is in the flash by default
+target_compile_definitions(tv-software INTERFACE PICO_DIVIDER_IN_RAM=1)

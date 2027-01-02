@@ -252,19 +252,6 @@
 # define __has_builtin(x) 0
 #endif
 
-/* The PGB_UNREACHABLE() macro tells the compiler that the code path will never
- * be reached, allowing for further optimisation. */
-#if !defined(PGB_UNREACHABLE)
-# if __has_builtin(__builtin_unreachable)
-#  define PGB_UNREACHABLE() __builtin_unreachable()
-# elif defined(_MSC_VER) && _MSC_VER >= 1200
-#  /* __assume is not available before VC6. */
-#  define PGB_UNREACHABLE() __assume(0)
-# else
-#  define PGB_UNREACHABLE() abort()
-# endif
-#endif /* !defined(PGB_UNREACHABLE) */
-
 #if PEANUT_GB_USE_INTRINSICS
 /* If using MSVC, only enable intrinsics for x86 platforms*/
 # if defined(_MSC_VER) && __has_include("intrin.h") && \
@@ -836,7 +823,9 @@ uint8_t __gb_read(struct gb_s *gb, uint16_t addr)
 	case 0xB:
 		if(gb->mbc == 3 && gb->cart_ram_bank >= 0x08)
 		{
-			return gb->cart_rtc[gb->cart_ram_bank - 0x08];
+			/* 0x08..0x0C are the clock, there is nothing behind the rest */
+			return gb->cart_ram_bank <= 0x0C ?
+				gb->cart_rtc[gb->cart_ram_bank - 0x08] : 0xFF;
 		}
 		else if(gb->cart_ram && gb->enable_cart_ram)
 		{
@@ -956,7 +945,7 @@ uint8_t __gb_read(struct gb_s *gb, uint16_t addr)
 
 	/* Return address that caused read error. */
 	(gb->gb_error)(gb, GB_INVALID_READ, addr);
-	PGB_UNREACHABLE();
+	return 0xFF; /* the front-end may return */
 }
 
 /**
@@ -1064,7 +1053,7 @@ void __gb_write(struct gb_s *gb, uint_fast16_t addr, uint8_t val)
 			gb->selected_rom_bank = gb->selected_rom_bank & gb->num_rom_banks_mask;
 		}
 		else if(gb->mbc == 3)
-			gb->cart_ram_bank = val;
+			gb->cart_ram_bank = (val & 0x0F);
 		else if(gb->mbc == 5)
 			gb->cart_ram_bank = (val & 0x0F);
 
@@ -1088,7 +1077,8 @@ void __gb_write(struct gb_s *gb, uint_fast16_t addr, uint8_t val)
 	case 0xB:
 		if(gb->mbc == 3 && gb->cart_ram_bank >= 0x08)
 		{
-			gb->cart_rtc[gb->cart_ram_bank - 0x08] = val;
+			if(gb->cart_ram_bank <= 0x0C)
+				gb->cart_rtc[gb->cart_ram_bank - 0x08] = val;
 		}
 		/* Do not write to RAM if unavailable or disabled. */
 		else if(gb->cart_ram && gb->enable_cart_ram)
@@ -3780,7 +3770,7 @@ void __gb_step_cpu(struct gb_s *gb)
 	default:
 		/* Return address where invlid opcode that was read. */
 		(gb->gb_error)(gb, GB_INVALID_OPCODE, gb->cpu_reg.pc.reg - 1);
-		PGB_UNREACHABLE();
+		break; /* the front-end may return: skip the opcode */
 	}
 
 	do
@@ -4080,7 +4070,7 @@ uint_fast32_t gb_get_save_size(struct gb_s *gb)
 	const uint_fast16_t ram_size_location = 0x0149;
 	const uint_fast32_t ram_sizes[] =
 	{
-		0x00, 0x800, 0x2000, 0x8000, 0x20000
+		0x00, 0x800, 0x2000, 0x8000, 0x20000, 0x10000
 	};
 	uint8_t ram_size = gb->gb_rom_read(gb, ram_size_location);
 
@@ -4088,7 +4078,7 @@ uint_fast32_t gb_get_save_size(struct gb_s *gb)
 	if(gb->mbc == 2)
 		return 0x200;
 
-	return ram_sizes[ram_size];
+	return ram_size < PEANUT_GB_ARRAYSIZE(ram_sizes) ? ram_sizes[ram_size] : 0;
 }
 
 void gb_init_serial(struct gb_s *gb,
@@ -4315,8 +4305,21 @@ enum gb_init_error_e gb_init(struct gb_s *gb,
 	}
 
 	gb->cart_ram = cart_ram[gb->gb_rom_read(gb, mbc_location)];
-	gb->num_rom_banks_mask = num_rom_banks_mask[gb->gb_rom_read(gb, bank_count_location)] - 1;
-	gb->num_ram_banks = num_ram_banks[gb->gb_rom_read(gb, ram_size_location)];
+	{
+		const uint8_t rom_size = gb->gb_rom_read(gb, bank_count_location);
+		const uint8_t ram_size = gb->gb_rom_read(gb, ram_size_location);
+
+		if(rom_size < sizeof(num_rom_banks_mask) / sizeof(num_rom_banks_mask[0]))
+			gb->num_rom_banks_mask = num_rom_banks_mask[rom_size] - 1;
+		else if(rom_size >= 0x52 && rom_size <= 0x54) /* 72, 80, 96 banks */
+			gb->num_rom_banks_mask = 128 - 1;
+		else
+			return GB_INIT_CARTRIDGE_UNSUPPORTED;
+
+		if(ram_size >= sizeof(num_ram_banks))
+			return GB_INIT_CARTRIDGE_UNSUPPORTED;
+		gb->num_ram_banks = num_ram_banks[ram_size];
+	}
 
 	/* Note that MBC2 will appear to have no RAM banks, but it actually
 	 * always has 512 half-bytes of RAM. Hence, gb->num_ram_banks must be

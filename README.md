@@ -10,7 +10,7 @@ retro-computer hardware. It is based on the
 [minigb_apu](https://github.com/baines/MiniGBS) sound emulation; the original
 port is [xrip/pico-gameboy](https://github.com/xrip/pico-gameboy).
 
-Current version: **3.4.8**
+Current version: **3.4.9**
 
 ## Supported boards
 
@@ -44,6 +44,8 @@ room in RAM). The release files are listed in [Builds](#builds).
 - gray lines between the pixels (the LCD grid) on VGA and HDMI
 - Game Boy Color pictures that change palettes in the middle of a frame
   (hi-colour pictures)
+- the saves of the games themselves (battery RAM) on the SD card, the clock of
+  MBC3 cartridges
 - save states (8 slots)
 - Demo mode with automatic cartridge switching
 - input recording and playback by emulated frame (`.gbr`), with save-state
@@ -295,6 +297,23 @@ The built-in LED is on only while the SD card is accessed or the flash is
 erased or programmed (a cartridge written to the flash, the settings and
 saves on the card); XIP reads of the flash and the PSRAM do not light it.
 
+## Saves of the games
+
+What a game saves itself (Pokemon, Zelda) is its battery RAM. It is written to
+`/.config/gbc/<ROM title>-<tag>.sav` two seconds after the last change, at the
+latest a minute after the first one, and before the menu and the file browser
+open. Wait for the LED to go out after saving in a game before switching the
+power off. The file holds the bytes of the RAM only, as other emulators keep
+them; `<tag>` is computed from the header of the ROM. Demo and the playback of
+a recording write nothing.
+
+The clock of MBC3 cartridges (Pokemon Gold, Silver, Crystal) runs while the
+game runs and is kept in the `.rtc` file beside the save. While the board is
+off, or the menu is open, it stands still.
+
+Cartridges have up to 128 KB of RAM. RP2040 has room for 32 KB: a game with
+more is not started there.
+
 ## Save states
 
 Ctrl+F1 … Ctrl+F8 save, Alt+F1 … Alt+F8 load (or the Save state / Load
@@ -307,6 +326,8 @@ state items of the menu). States are kept in `/.config/gbc`.
 /.config/gbc/<board>/<video>/config.ini  settings
 /.config/gbc/<ROM file>.ini               the colours of a game
 /.config/gbc/unlinked/<ROM file>.ini      colours unlinked by the menu
+/.config/gbc/<ROM title>-<tag>.sav        the save of a game (battery RAM)
+/.config/gbc/<ROM title>-<tag>.rtc        the clock of its cartridge
 /.config/gbc/<ROM title>[_<slot>].save    save states
 /.config/gbc/replay/<title>-<tag>.gbr     input recordings
 /.config/gbc/backplane.gbbp               the installed backplane
@@ -430,7 +451,7 @@ The AY-3-8910 sound of MURMULATOR 1.x (`-DHWAY=ON`) is built from the source.
 Obsolete and not built any more: `I2S_CS4334` and `m1p2launcher`.
 
 The names: `<prefix>-gameboy-color-<video>-<clock>-<sound>-<version>.uf2`, for
-example `m1p2-gameboy-color-VGA-378-I2S-3.4.8.uf2`:
+example `m1p2-gameboy-color-VGA-378-I2S-3.4.9.uf2`:
 
 - `p1` at the end of the prefix is RP2040, `p2` is RP2350;
 - the clock is the CPU clock at start, MHz: 252 for HDMI on RP2350, otherwise
@@ -476,11 +497,14 @@ tools/           make_gbbp.py — backplanes from pictures
 
 ## TODO
 
-To be checked on the boards (v3.4.8). Checked already in the emulator
+To be checked on the boards (v3.4.9). Checked already in the emulator
 [picoem](https://github.com/DnCraptor/picoem), RP2350, MURMULATOR 2.0 builds:
-the data given to the PIO for TV, TV-SOFT and TFT, and the replacement of an
-older pico-launcher.
+the data given to the PIO for TV, TV-SOFT and TFT, the replacement of an
+older pico-launcher, the saves of a game and its clock.
 
+- [ ] Save states: the state of the sound chip is not in the file; after a load
+  the channels go on as they were until the game sets them (`save()`, `load()`
+  in `src/main.cpp`).
 - [ ] **TV** on MURMULATOR 1.x and 2.0, with an encoder.
 - [ ] **TV-SOFT** on MURMULATOR 2.0, in the game and in the launcher.
 - [ ] **TFT** (ST7789, ILI9341): "Full height" and "2x (cut)" on a display.

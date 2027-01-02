@@ -278,7 +278,14 @@ extern "C" void __no_inline_not_in_flash_func(gb_safe_reset)(void) {
     while (true) tight_loop_contents();
 }
 
-static uint8_t ram[32768];
+/* the RAM of the cartridge: up to 128 KB (16 banks); RP2040 has room for 32 */
+static constexpr uint32_t CART_RAM_MIN = 32768; // always in a state and in a movie
+#if PICO_RP2350
+static uint8_t ram[131072];
+#else
+static uint8_t ram[CART_RAM_MIN];
+#endif
+static bool ram_changed = false; // the game has changed a byte in this frame
 
 semaphore vga_start_semaphore;
 // set by the render core once text/graphics buffers are attached to the video driver
@@ -620,14 +627,18 @@ uint8_t __not_in_flash_func(gb_rom_read)(struct gb_s* gb, const uint_fast32_t ad
  * Returns a byte from the cartridge RAM at the given address.
  */
 uint8_t __not_in_flash_func(gb_cart_ram_read)(struct gb_s* gb, const uint_fast32_t addr) {
-    return ram[addr];
+    return ram[addr & (sizeof ram - 1)];
 }
 
 /**
  * Writes a given byte to the cartridge RAM at the given address.
  */
 void __not_in_flash_func(gb_cart_ram_write)(struct gb_s* gb, const uint_fast32_t addr, const uint8_t val) {
-    ram[addr] = val;
+    uint8_t* const cell = &ram[addr & (sizeof ram - 1)];
+    if (*cell != val) {
+        *cell = val;
+        ram_changed = true;
+    }
 }
 
 /**
@@ -1123,63 +1134,6 @@ void __always_inline lcd_draw_line(struct gb_s* gb, const uint8_t pixels[160], c
     }
 }
 
-/**
- * Load a save file from the SD card
- */
-void read_cart_ram_file(struct gb_s* gb) {
-    char filename[24];
-    uint_fast32_t save_size;
-    UINT br;
-
-    gb_get_rom_name(gb, filename);
-    save_size = gb_get_save_size(gb);
-    if (save_size > 0) {
-        FIL fil;
-        FRESULT fr = f_open(&fil, filename, FA_READ);
-        if (fr == FR_OK) {
-            f_read(&fil, ram, f_size(&fil), &br);
-        }
-        else {
-            printf("E f_open(%s) error: %s (%d)\n", filename, FRESULT_str(fr), fr);
-        }
-
-        fr = f_close(&fil);
-        if (fr != FR_OK) {
-            printf("E f_close error: %s (%d)\n", FRESULT_str(fr), fr);
-        }
-    }
-    printf("I read_cart_ram_file(%s) COMPLETE (%u bytes)\n", filename, save_size);
-}
-
-/**
- * Write a save file to the SD card
- */
-void write_cart_ram_file(struct gb_s* gb) {
-    char filename[17];
-    uint_fast32_t save_size;
-    UINT bw;
-
-    gb_get_rom_name(gb, filename);
-    save_size = gb_get_save_size(gb);
-    if (save_size > 0) {
-        FIL fil;
-        FRESULT fr = f_open(&fil, filename, FA_CREATE_ALWAYS | FA_WRITE);
-        if (fr == FR_OK) {
-            f_write(&fil, ram, save_size, &bw);
-        }
-        else {
-            printf("E f_open(%s) error: %s (%d)\n", filename, FRESULT_str(fr), fr);
-        }
-
-        fr = f_close(&fil);
-        if (fr != FR_OK) {
-            printf("E f_close error: %s (%d)\n", FRESULT_str(fr), fr);
-        }
-    }
-    printf("I write_cart_ram_file(%s) COMPLETE (%u bytes)\n", filename, save_size);
-}
-
-
 static bool is_rom_filename(const char *name) {
     const char *dot = strrchr(name, '.');
     return dot && (!strcasecmp(dot, ".gb") || !strcasecmp(dot, ".gbc"));
@@ -1360,7 +1314,7 @@ static bool demo_rom_header_ok(const char* pathname) {
     for (unsigned i = 0x134; i <= 0x14c; ++i)
         check = (uint8_t)(check - header[i] - 1);
     if (check != header[0x14d] || header[0x148] > 8 ||
-        header[0x149] > 5 || file_bytes < (32768u << header[0x148]))
+        header[0x149] > 5 || (sizeof ram < 131072 && header[0x149] > 3) || file_bytes < (32768u << header[0x148]))
         return false;
 
     /* Same accepted cartridge types as the cart_mbc table in peanut_gb.h. */
@@ -1707,7 +1661,10 @@ static const char *const *gb_browser_help(void *, size_t *count) {
     return lines;
 }
 
+static void cart_save_flush();
+
 void filebrowser(bool backplane_supported) {
+    cart_save_flush(); // another ROM or firmware may follow
     static const ch_browser_association_t files[] = {
         {"gb", gb_browser_load, "Run "},
         {"gbc", gb_browser_load, "Run "},
@@ -2010,7 +1967,8 @@ static void state_path(char* pathname, size_t size, const char* dir) {
  * by emulated frame, not wall time.  No allocation and no SD I/O for unchanged
  * inputs.  A state contains the recording's session ID and current file offset:
  * loading that state truncates the movie and starts a new branch.  The first
- * 32 KiB of cartridge RAM are stored with the movie for deterministic replay.
+ * 32 KiB of cartridge RAM (all of it, if larger) are stored with the movie for
+ * deterministic replay.
  * A .gbr file is intentionally not binary-compatible with Watara .wvr. */
 static constexpr uint32_t REPLAY_MAGIC = 0x31524247u;       // GBR1
 static constexpr uint32_t REPLAY_STATE_MAGIC = 0x31534247u; // GBS1
@@ -2111,6 +2069,24 @@ static void replay_read_next() {
         f_read(&replay_file, &replay_next, sizeof replay_next, &received) == FR_OK &&
         received == sizeof replay_next;
 }
+/* The cartridge RAM in a movie or a state: 32 KB, or all of it if it is larger */
+static uint32_t cart_ram_stored() {
+    const uint32_t bytes = gb_get_save_size(&gb);
+    return bytes > CART_RAM_MIN ? bytes : CART_RAM_MIN;
+}
+static bool cart_has_clock() { return rom[0x147] == 0x0f || rom[0x147] == 0x10; }
+/* The clock of the cartridge runs by the emulated frames, so that a movie gives
+ * the same time again: a frame is 70224 of the 4194304 clocks of a second. */
+static constexpr uint32_t CLOCKS_PER_FRAME = 70224, CLOCKS_PER_SECOND = 4194304;
+static uint32_t cart_clock_phase = 0;
+static bool cart_clock_runs = false;
+static bool cart_save_clock = false; // the clock goes to the card
+
+/* Version 2: the clock of the cartridge runs, and RAM above 32 KB is stored. In the
+ * movies of version 1 it stood still. */
+static uint16_t replay_version() {
+    return cart_has_clock() || cart_ram_stored() > CART_RAM_MIN ? 2 : 1;
+}
 static bool replay_start(const bool record) {
     replay_stop();
     if (record) {
@@ -2126,16 +2102,17 @@ static bool replay_start(const bool record) {
     UINT io = 0;
     char name[24] = {};
     replay_cart_name(name);
+    const uint32_t ram_bytes = cart_ram_stored();
     if (record) {
         header.magic = REPLAY_MAGIC;
-        header.version = 1;
+        header.version = replay_version();
         header.header_size = sizeof header;
         header.rom_bytes = replay_cart_bytes();
         header.rom_tag = replay_cart_tag();
         header.session_id = time_us_64();
         memcpy(header.rom_name, name, sizeof name);
         if (f_write(&replay_file, &header, sizeof header, &io) != FR_OK || io != sizeof header ||
-            f_write(&replay_file, ram, sizeof ram, &io) != FR_OK || io != sizeof ram) {
+            f_write(&replay_file, ram, ram_bytes, &io) != FR_OK || io != ram_bytes) {
             replay_stop();
             return false;
         }
@@ -2143,16 +2120,22 @@ static bool replay_start(const bool record) {
         if (f_sync(&replay_file) != FR_OK) { replay_stop(); return false; }
     } else {
         if (f_read(&replay_file, &header, sizeof header, &io) != FR_OK || io != sizeof header ||
-            header.magic != REPLAY_MAGIC || header.version != 1 ||
+            header.magic != REPLAY_MAGIC || header.version < 1 || header.version > replay_version() ||
+            (header.version == 1 && ram_bytes > CART_RAM_MIN) ||
             header.header_size != sizeof header || header.rom_bytes != replay_cart_bytes() ||
             header.rom_tag != replay_cart_tag() ||
             memcmp(header.rom_name, name, sizeof name) != 0 ||
-            f_read(&replay_file, ram, sizeof ram, &io) != FR_OK || io != sizeof ram) {
+            f_read(&replay_file, ram, ram_bytes, &io) != FR_OK || io != ram_bytes) {
             replay_stop();
             return false;
         }
         replay_mode = REPLAY_PLAY;
     }
+    // every movie starts at the same time of the cartridge's clock
+    memset(gb.cart_rtc, 0, sizeof gb.cart_rtc);
+    cart_clock_phase = 0;
+    if (header.version == 1) cart_clock_runs = false;
+    cart_save_clock = false; // not the time of the player's game
     replay_session_id = header.session_id;
     replay_frame = 0;
     replay_total_frames = header.total_frames;
@@ -2215,7 +2198,7 @@ static void replay_restore_state(const replay_state_t& state) {
     if (replay_mode == REPLAY_PLAY) { replay_stop(); return; }
     if (replay_mode != REPLAY_RECORD || !replay_file_open) return;
     if (state.magic != REPLAY_STATE_MAGIC || state.session_id != replay_session_id ||
-        state.file_offset < sizeof(replay_header_t) + sizeof ram ||
+        state.file_offset < sizeof(replay_header_t) + cart_ram_stored() ||
         state.file_offset > f_size(&replay_file) ||
         f_lseek(&replay_file, state.file_offset) != FR_OK ||
         f_truncate(&replay_file) != FR_OK) {
@@ -2223,6 +2206,7 @@ static void replay_restore_state(const replay_state_t& state) {
         return;
     }
     replay_frame = state.frame;
+    cart_clock_phase = (uint32_t)((uint64_t)replay_frame * CLOCKS_PER_FRAME % CLOCKS_PER_SECOND);
     replay_input = state.input;
     replay_last_input = 0xff; // write a new first event on the replacement branch
     replay_osd_second = UINT32_MAX;
@@ -2243,6 +2227,129 @@ static void replay_draw_record_overlay() {
 #endif
 }
 
+/* The battery RAM of the cartridge: /.config/gbc/<title>-<tag>.sav, the bytes of
+ * the RAM as other emulators keep them, and .rtc, the 5 registers of its clock.
+ * Written when the game has left the RAM alone for 2 seconds, at the latest a
+ * minute after the first change, and before the menu and the file browser.
+ * The name is made when the game starts: a new ROM replaces the header. */
+static char cart_save_name[64]; // without the extension; empty - nothing is saved
+static uint32_t cart_save_bytes = 0;
+static bool cart_dirty = false; // changed since the last save file
+static uint32_t cart_quiet_frames = 0, cart_dirty_frames = 0, cart_retry_frames = 0;
+
+static bool cart_has_battery() {
+    switch (rom[0x147]) {
+        case 0x03: case 0x06: case 0x09: case 0x0f: case 0x10: case 0x13: case 0x1b: case 0x1e: return true;
+        default: return false;
+    }
+}
+
+/* through a temporary file: the old save stays if the power goes meanwhile */
+static bool cart_file_write(const char* extension, const void* data, const uint32_t bytes) {
+    static FIL file; // static: core 0 has a small stack
+    char pathname[72], temporary[72];
+    snprintf(pathname, sizeof pathname, "%s.%s", cart_save_name, extension);
+    snprintf(temporary, sizeof temporary, "%s.%s.tmp", cart_save_name, extension);
+    if (f_open(&file, temporary, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
+    UINT written = 0;
+    const bool ok = f_write(&file, data, bytes, &written) == FR_OK && written == bytes;
+    if (f_close(&file) != FR_OK || !ok) return false;
+    const FRESULT fr = f_unlink(pathname);
+    return (fr == FR_OK || fr == FR_NO_FILE) && f_rename(temporary, pathname) == FR_OK;
+}
+
+enum cart_file_t { CART_FILE_NONE, CART_FILE_READ, CART_FILE_ERROR };
+static cart_file_t cart_file_read(const char* pathname, void* data, const uint32_t bytes, const bool whole) {
+    static FIL file;
+    const FRESULT fr = f_open(&file, pathname, FA_READ);
+    if (fr == FR_NO_FILE || fr == FR_NO_PATH) return CART_FILE_NONE;
+    if (fr != FR_OK) return CART_FILE_ERROR;
+    const FSIZE_t size = f_size(&file);
+    if (whole && size != bytes) { f_close(&file); return CART_FILE_NONE; }
+    const UINT wanted = size < bytes ? (UINT)size : bytes;
+    UINT received = 0;
+    const bool ok = f_read(&file, data, wanted, &received) == FR_OK && received == wanted;
+    f_close(&file);
+    return ok ? CART_FILE_READ : CART_FILE_ERROR;
+}
+
+static void cart_save_flush() {
+    if (!cart_save_name[0]) return;
+    if (cart_dirty && cart_save_bytes) {
+        config_mkdirs();
+        if (cart_file_write("sav", ram, cart_save_bytes)) cart_dirty = false;
+        else cart_retry_frames = 3600; // no card: not at every pause of the game
+    }
+    if (cart_save_clock) {
+        config_mkdirs();
+        cart_file_write("rtc", gb.cart_rtc, sizeof gb.cart_rtc);
+    }
+    cart_quiet_frames = cart_dirty_frames = 0;
+}
+
+/* A game starts. Without keep (Demo, a movie played) nothing is written. */
+static void cart_save_start(const bool keep) {
+    memset(ram, 0xff, sizeof ram); // not the RAM of the previous game
+    memset(gb.cart_rtc, 0, sizeof gb.cart_rtc);
+    cart_clock_phase = 0;
+    cart_clock_runs = cart_has_clock();
+    cart_save_name[0] = '\0';
+    cart_save_bytes = gb_get_save_size(&gb);
+    cart_save_clock = cart_has_clock();
+    cart_quiet_frames = cart_dirty_frames = cart_retry_frames = 0;
+    bool ok = true;
+    if (cart_has_battery()) {
+        char title[24], name[sizeof cart_save_name], pathname[72];
+        replay_cart_name(title);
+        snprintf(name, sizeof name, CONFIG_DIR "/%s-%08lX", title, (unsigned long)replay_cart_tag());
+        cart_file_t result = CART_FILE_NONE;
+        if (cart_save_bytes) {
+            snprintf(pathname, sizeof pathname, "%s.sav", name);
+            result = cart_file_read(pathname, ram, cart_save_bytes, false);
+            if (result == CART_FILE_NONE) { // the power went between the two files
+                snprintf(pathname, sizeof pathname, "%s.sav.tmp", name);
+                result = cart_file_read(pathname, ram, cart_save_bytes, true);
+            }
+            if (result == CART_FILE_NONE) { // the place of the older versions
+                gb_get_rom_name(&gb, title);
+                snprintf(pathname, sizeof pathname, "/%s", title);
+                result = cart_file_read(pathname, ram, cart_save_bytes, false);
+            }
+            if (result == CART_FILE_ERROR) ok = false;
+        }
+        if (cart_save_clock) {
+            uint8_t clock[sizeof gb.cart_rtc];
+            snprintf(pathname, sizeof pathname, "%s.rtc", name);
+            result = cart_file_read(pathname, clock, sizeof clock, true);
+            if (result == CART_FILE_NONE) {
+                snprintf(pathname, sizeof pathname, "%s.rtc.tmp", name);
+                result = cart_file_read(pathname, clock, sizeof clock, true);
+            }
+            if (result == CART_FILE_READ) memcpy(gb.cart_rtc, clock, sizeof clock);
+        }
+        // a save that could not be read must not be replaced by an empty one
+        if (keep && ok) memcpy(cart_save_name, name, sizeof name);
+    }
+    cart_dirty = ram_changed = false;
+}
+
+/* after every frame of the game */
+static void cart_frame() {
+    if (cart_clock_runs && (cart_clock_phase += CLOCKS_PER_FRAME) >= CLOCKS_PER_SECOND) {
+        cart_clock_phase -= CLOCKS_PER_SECOND;
+        gb_tick_rtc(&gb);
+    }
+    if (ram_changed) {
+        ram_changed = false;
+        cart_dirty = true;
+        cart_quiet_frames = 0;
+    } else ++cart_quiet_frames;
+    if (cart_retry_frames) --cart_retry_frames;
+    if (!cart_dirty || !cart_save_name[0]) return;
+    if ((++cart_dirty_frames >= 3600 || cart_quiet_frames >= 120) && !cart_retry_frames)
+        cart_save_flush();
+}
+
 static bool save() {
     char pathname[255];
     config_mkdirs();
@@ -2256,11 +2363,15 @@ static bool save() {
         return false;
     UINT bw = 0;
     const bool gb_ok = f_write(&fd, &gb, sizeof gb, &bw) == FR_OK && bw == sizeof gb;
-    const bool ram_ok = gb_ok && f_write(&fd, ram, sizeof ram, &bw) == FR_OK && bw == sizeof ram;
+    const bool ram_ok = gb_ok && f_write(&fd, ram, CART_RAM_MIN, &bw) == FR_OK && bw == CART_RAM_MIN;
     const bool replay_ok = ram_ok &&
         f_write(&fd, &replay_state, sizeof replay_state, &bw) == FR_OK && bw == sizeof replay_state;
+    // after the marker: RAM above 32 KB, no older version has states with it
+    const uint32_t more = cart_ram_stored() - CART_RAM_MIN;
+    const bool more_ok = replay_ok && (!more ||
+        (f_write(&fd, ram + CART_RAM_MIN, more, &bw) == FR_OK && bw == more));
     const bool closed = f_close(&fd) == FR_OK;
-    return replay_ok && closed;
+    return more_ok && closed;
 }
 
 static bool load() {
@@ -2273,15 +2384,41 @@ static bool load() {
             return false;
     }
     // Old save files have just gb + RAM; new ones append the replay marker.
-    if (f_size(&fd) < sizeof gb + sizeof ram) { f_close(&fd); return false; }
+    const uint32_t more = cart_ram_stored() - CART_RAM_MIN;
+    if (f_size(&fd) < sizeof gb + CART_RAM_MIN + (more ? sizeof(replay_state_t) + more : 0)) {
+        f_close(&fd);
+        return false;
+    }
+    /* The functions in the file are those of the firmware that wrote it, at
+     * other addresses than here: the ones in use stay. */
+    const auto rom_read = gb.gb_rom_read;
+    const auto cart_ram_read = gb.gb_cart_ram_read;
+    const auto cart_ram_write = gb.gb_cart_ram_write;
+    const auto error = gb.gb_error;
+    const auto serial_tx = gb.gb_serial_tx;
+    const auto serial_rx = gb.gb_serial_rx;
+    const auto bootrom_read = gb.gb_bootrom_read;
+    const auto draw_line = gb.display.lcd_draw_line;
+    void* const priv = gb.direct.priv;
     UINT br = 0;
     const bool gb_ok = f_read(&fd, &gb, sizeof gb, &br) == FR_OK && br == sizeof gb;
-    const bool ram_ok = gb_ok && f_read(&fd, ram, sizeof ram, &br) == FR_OK && br == sizeof ram;
+    gb.gb_rom_read = rom_read;
+    gb.gb_cart_ram_read = cart_ram_read;
+    gb.gb_cart_ram_write = cart_ram_write;
+    gb.gb_error = error;
+    gb.gb_serial_tx = serial_tx;
+    gb.gb_serial_rx = serial_rx;
+    gb.gb_bootrom_read = bootrom_read;
+    gb.display.lcd_draw_line = draw_line;
+    gb.direct.priv = priv;
+    const bool ram_ok = gb_ok && f_read(&fd, ram, CART_RAM_MIN, &br) == FR_OK && br == CART_RAM_MIN;
     replay_state_t replay_state = {};
     const bool marker_ok = ram_ok &&
         f_read(&fd, &replay_state, sizeof replay_state, &br) == FR_OK && br == sizeof replay_state;
+    const bool more_ok = !more || (marker_ok &&
+        f_read(&fd, ram + CART_RAM_MIN, more, &br) == FR_OK && br == more);
     f_close(&fd);
-    if (!ram_ok) { replay_stop(); return false; }
+    if (!ram_ok || !more_ok) { replay_stop(); return false; }
     if (marker_ok) replay_restore_state(replay_state);
     else if (replay_mode != REPLAY_OFF) replay_stop();
     cgb_palette_reset(); // the loaded GBC palette is not in the video driver yet
@@ -3730,6 +3867,7 @@ static bool menu_item_selectable(const unsigned i) {
 }
 
 void menu() {
+    cart_save_flush(); // a reset may follow
     bool exit = false;
     FILINFO marker;
     const bool return_to_launcher =
@@ -4224,6 +4362,15 @@ int main() {
             restart = false;
             continue;
         }
+        if (gb.cart_ram && gb_get_save_size(&gb) > sizeof ram) {
+            demo_active = demo_requested = demo_advance_pending = false;
+            graphics_set_mode(TEXTMODE_DEFAULT);
+            draw_text("This game needs more RAM than RP2040 has", 1, 1, 12, 0);
+            sleep_ms(2000);
+            replay_launch = REPLAY_LAUNCH_NORMAL;
+            restart = false;
+            continue;
+        }
         gb_initialized = true;
         cheats_available = !demo_active && replay_launch == REPLAY_LAUNCH_NORMAL;
         if (cheats_available) cheat_load_result = game_genie.load(cheat_rom_path);
@@ -4237,7 +4384,7 @@ int main() {
 
         gb_init_lcd(&gb, &lcd_draw_line);
         /* Load Save File. */
-        read_cart_ram_file(&gb);
+        cart_save_start(!demo_active && replay_launch != REPLAY_LAUNCH_PLAY);
         if (replay_launch != REPLAY_LAUNCH_NORMAL) {
             const bool record = replay_launch == REPLAY_LAUNCH_RECORD;
             replay_launch = REPLAY_LAUNCH_NORMAL;
@@ -4412,6 +4559,7 @@ int main() {
             audio_frame_end();
 #endif
             replay_end_frame();
+            cart_frame();
 
             //gb.direct.interlace = 1;
 

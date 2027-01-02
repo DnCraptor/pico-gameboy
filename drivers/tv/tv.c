@@ -13,6 +13,12 @@
 //текстовый буфер
 uint8_t* text_buffer = NULL;
 
+/* The line callback runs on core 1 while core 0 uses the XIP cache (SD card,
+ * browser, games): the font and the text palette are copied to RAM once,
+ * before the video starts, as in the HDMI and VGA drivers. */
+static uint8_t tv_font_6x8[sizeof(font_6x8)];
+static uint8_t tv_text_palette[sizeof(textmode_palette)];
+
 //программы PIO
 
 //программа конвертации адреса для TV_OUT
@@ -521,12 +527,12 @@ static void __scratch_x("tv_main_loop") main_video_loopTV() {
                             const uint16_t offset = y / 8 * (TEXTMODE_COLS * 2) + x * 2;
                             const uint8_t c = text_buffer[offset];
                             const uint8_t colorIndex = text_buffer[offset + 1];
-                            uint8_t glyph_row = font_6x8[c * 8 + y % 8];
+                            uint8_t glyph_row = tv_font_6x8[c * 8 + y % 8];
 
                             for (int bit = 6; bit--;) {
                                 *output_buffer++ = glyph_row & 1
-                                                       ? textmode_palette[colorIndex & 0xf] //цвет шрифта
-                                                       : textmode_palette[colorIndex >> 4]; //цвет фона
+                                                       ? tv_text_palette[colorIndex & 0xf] //цвет шрифта
+                                                       : tv_text_palette[colorIndex >> 4]; //цвет фона
 
                                 glyph_row >>= 1;
                             }
@@ -880,6 +886,8 @@ void graphics_reclock(void) {
 }
 
 void graphics_init() {
+    memcpy(tv_font_6x8, font_6x8, sizeof(tv_font_6x8));
+    memcpy(tv_text_palette, textmode_palette, sizeof(tv_text_palette));
     tv_init(TV_OUT_NTSC);
 
     // FIXME сделать конфигурацию пользователем

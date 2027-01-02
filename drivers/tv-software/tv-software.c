@@ -18,6 +18,12 @@
 #pragma GCC optimize("Ofast")
 uint8_t* text_buffer = NULL;
 
+/* The line callback runs on core 1 while core 0 uses the XIP cache (SD card,
+ * browser, games): the font and the text palette are copied to RAM once,
+ * before the video starts, as in the HDMI and VGA drivers. */
+static uint8_t tv_font_6x8[sizeof(font_6x8)];
+static uint8_t tv_text_palette[sizeof(textmode_palette)];
+
 
 typedef struct tv_out_mode_t {
     // double color_freq;
@@ -1078,7 +1084,7 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
                             if (n > out_width / 18) n = out_width / 18;
                             const int x0 = (out_width - n * 18) / 2;
                             for (int c = 0; c < n; ++c) {
-                                uint8_t bits = font_6x8[(uint8_t)str[c] * 8 + (y - OVERLAY_TEXT_Y)];
+                                uint8_t bits = tv_font_6x8[(uint8_t)str[c] * 8 + (y - OVERLAY_TEXT_Y)];
                                 for (int col = 0; col < 6; ++col, bits >>= 1) {
                                     if (!(bits & 1)) continue;
                                     const uint32_t pixel = conv_color[li][GRAPHICS_OSD_FG];
@@ -1100,13 +1106,13 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
                                 const uint16_t offset = y / 8 * (cols * 2) + x * 2;
                                 const uint8_t c = text_buffer[offset];
                                 const uint8_t colorIndex = text_buffer[offset + 1];
-                                uint8_t glyph_row = font_6x8[c * 8 + y % 8];
+                                uint8_t glyph_row = tv_font_6x8[c * 8 + y % 8];
 
                                 for (int bit = 6; bit--;) {
                                     uint32_t cout32 = conv_color[li][glyph_row & 1
-                                                                         ? textmode_palette[colorIndex & 0xf]
+                                                                         ? tv_text_palette[colorIndex & 0xf]
                                                                          //цвет шрифта
-                                                                         : textmode_palette[colorIndex >> 4] //цвет фона
+                                                                         : tv_text_palette[colorIndex >> 4] //цвет фона
                                     ];
                                     uint8_t* c_4 = (uint8_t*)&cout32;
                                     *output_buffer8++ = c_4[bit % 4];
@@ -1249,6 +1255,8 @@ void graphics_set_buffer(uint8_t* buffer, const uint16_t width, const uint16_t h
 
 //выделение и настройка общих ресурсов - 4 DMA канала, PIO программ и 2 SM
 void graphics_init() {
+    memcpy(tv_font_6x8, font_6x8, sizeof(tv_font_6x8));
+    memcpy(tv_text_palette, textmode_palette, sizeof(tv_text_palette));
     //настройка PIO
     SM_video = pio_claim_unused_sm(PIO_VIDEO, true);
     //выделение  DMA каналов

@@ -57,9 +57,11 @@ static volatile uint8_t gray_level = 1; // 0..3: one RGB222 step per channel
 // division in the IRQ: RP2040 divides in the flash)
 static int16_t line_row[480];
 static int line_row_h = -1, line_row_scale = -1;
+static int full_k = 4; // Full: screen pixels for one source pixel
 
 static void line_rows_update(void) {
     const int h = graphics_buffer_height;
+    if (graphics_buffer_width) full_k = visible_line_size * 2 / (int)graphics_buffer_width;
     if (h == line_row_h && (int)graphics_scale == line_row_scale) return;
     for (int line = 0; line < 480; line++) {
         int r;
@@ -109,6 +111,12 @@ static volatile bool overlay_enabled = false;
 //буфер 2К текстовой палитры для быстрой работы
 static uint16_t* txt_palette_fast = NULL;
 //static uint16_t txt_palette_fast[256*4];
+
+/* The scanline IRQ runs on core 1 while core 0 uses the XIP cache (SD card,
+ * browser, games): the fonts are copied to RAM once, before the video DMA
+ * starts, as in the HDMI driver. */
+static uint8_t vga_font_8x16[sizeof(font_8x16)]; // the text mode
+static uint8_t vga_font_6x8[sizeof(font_6x8)];   // the overlay
 
 enum graphics_mode_t graphics_mode;
 volatile uint32_t graphics_frame_count = 0;
@@ -183,7 +191,7 @@ void __time_critical_func() dma_handler_VGA() {
             const int len = overlay_text_len[index];
             const int x0 = (visible_line_size - len * 6) / 2;
             for (int c = 0; c < len; ++c) {
-                uint8_t bits = font_6x8[(uint8_t)str[c] * 8 + (overlay_y - OVERLAY_TEXT_Y)];
+                uint8_t bits = vga_font_6x8[(uint8_t)str[c] * 8 + (overlay_y - OVERLAY_TEXT_Y)];
                 for (int x = 0; x < 6; ++x, bits >>= 1)
                     if (bits & 1) dst[x0 + c * 6 + x] = fg;
             }
@@ -258,7 +266,7 @@ void __time_critical_func() dma_handler_VGA() {
         const int w = graphics_buffer_width;
         const int line_bytes = visible_line_size * 2; // 640 pixels, one byte each
         const int k = graphics_scale == GRAPHICS_SCALE_2X ? 2
-                    : graphics_scale == GRAPHICS_SCALE_3X ? 3 : line_bytes / w;
+                    : graphics_scale == GRAPHICS_SCALE_3X ? 3 : full_k;
         const int left = (line_bytes - k * w) / 2;
         uint8_t* dst = (uint8_t *)*output_buffer + shift_picture;
         const uint32_t p_i = ((row & is_flash_line) + (frame_number & is_flash_frame)) & 1;
@@ -297,10 +305,12 @@ void __time_critical_func() dma_handler_VGA() {
         case TGA_320x200x16:
         case EGA_320x200x16x4:
         case VGA_320x200x256x4:
-        case GRAPHICSMODE_DEFAULT:
+        case GRAPHICSMODE_DEFAULT: {
         line_number = screen_line / 2;
-        if (screen_line % 3) return;
-        y = screen_line / 3 - graphics_buffer_shift_y;
+        const uint32_t third = screen_line * 0xAAABu >> 17; // screen_line / 3
+        if (screen_line != third * 3) return;
+        y = third - graphics_buffer_shift_y;
+        }
             break;
 
         case TEXTMODE_160x100:
@@ -318,7 +328,7 @@ void __time_critical_func() dma_handler_VGA() {
 
             for (int x = 0; x < text_buffer_width; x++) {
                 //из таблицы символов получаем "срез" текущего символа
-                uint8_t glyph_pixels = font_8x16[*text_buffer_line++ * font_height + glyph_line];
+                uint8_t glyph_pixels = vga_font_8x16[*text_buffer_line++ * font_height + glyph_line];
                 //считываем из быстрой палитры начало таблицы быстрого преобразования 2-битных комбинаций цветов пикселей
                 uint16_t* color = &txt_palette_fast[*text_buffer_line++ * 4];
 #if 0
@@ -681,6 +691,8 @@ void graphics_reclock(void) {
 }
 
 void graphics_init() {
+    memcpy(vga_font_8x16, font_8x16, sizeof(vga_font_8x16));
+    memcpy(vga_font_6x8, font_6x8, sizeof(vga_font_6x8));
     //инициализация палитры по умолчанию
 #if 1
     const uint8_t conv0[] = { 0b00, 0b00, 0b01, 0b10, 0b10, 0b10, 0b11, 0b11 };

@@ -3,6 +3,7 @@
 - F6 leaves the "16 shades" setting alone too
 - F8 and "Save colors for this game" after F1, F2, F3 or F6 save the colours shown, not the Palette setting under them
 - TFT: the whole picture, all 144 lines ("Screen: Full height", the default); "2x (cut)" is the picture of the older versions. The Demo title and timer are seen in both
+- VGA: the fonts are in the RAM, the line handler does not read the flash
 - TV (`-DTV=ON`): the picture is in the middle, with black above and below it; the driver showed 96 lines of other memory under the game
 - Murmulator 2.0: TV and TV-SOFT start at GP12, as HDMI and VGA; they were at GP6, on the pins of the SD card, the PSRAM and the sound
 - pico-launcher v5 inside: the `.uf2` of another launcher (v4 or newer, for the same chip) can be chosen in the file browser. The launcher asks, then replaces itself; the installed firmware stays. Do not turn the power off meanwhile: if it fails, the launcher is gone, and the board can be flashed only from outside, by BOOTSEL
